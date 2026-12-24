@@ -112,6 +112,32 @@ do
 		for i, v in ipairs(r) do pts[i] = Vector3.new(v[1], v[2], v[3]) end
 		table.insert(savedRoutes.pounds, pts)
 	end
+	-- หาจุดตัดจากเส้นพาวเข้าเส้นหลักที่ทำให้ระยะรวมสั้นสุด (ข้ามเลนได้ไม่เกิน 45)
+	function savedRoutes.cutIn(join, route)
+		local rem = { [#route] = 0 }
+		for j = #route - 1, 1, -1 do rem[j] = rem[j + 1] + (route[j + 1] - route[j]).Magnitude end
+		local pre, best, ci, cj = 0, math.huge, nil, nil
+		for i, a in ipairs(join) do
+			if i > 1 then pre = pre + (a - join[i - 1]).Magnitude end
+			for j, b in ipairs(route) do
+				local d = (a - b).Magnitude
+				if d <= 45 and math.abs(a.Y - b.Y) < 8 and pre + d * 1.5 + rem[j] < best then
+					best, ci, cj = pre + d * 1.5 + rem[j], i, j
+				end
+			end
+		end
+		if not ci then -- ไม่มีจุดใกล้พอ ต่อที่ปลายเส้น
+			local bd = math.huge
+			for j, b in ipairs(route) do
+				local d = (b - join[#join]).Magnitude
+				if d < bd then cj, bd = j, d end
+			end
+			return join, cj
+		end
+		local out = {}
+		for i = 1, ci do out[i] = join[i] end
+		return out, cj
+	end
 	-- รถอยู่บนเส้นจุดพาวไหน: คืนจุดที่เหลือไปจนสุดเส้น
 	function savedRoutes.fromPound(pos, radius)
 		local best, at, dist = nil, 1, radius or 200 -- รถอาจโผล่ที่จุดเบิกข้าง ๆ จุดพาว ไม่ได้อยู่บนเส้นพอดี
@@ -970,11 +996,9 @@ local function driveTo(destKey, x, y, z)
 				if not join then STATS.pounded = false end
 				STATS.join = join and math.floor((join[1] - p).Magnitude) or nil
 				if join then
-					bd = math.huge
-					for i, v in ipairs(route) do -- ไปต่อถนนหลักตรงจุดที่ใกล้ปลายเส้นที่สุด
-						local d = (v - join[#join]).Magnitude
-						if d < bd then idx, bd = i, d end
-					end
+					local cut
+					join, cut = savedRoutes.cutIn(join, route) -- ตัดเข้าเลนที่จะไปเลย ไม่ต้องวิ่งจนสุดเส้นแล้ววนกลับ
+					idx = cut
 					slowUntil = #join + 3
 					if STATS.join > 25 then -- ยังไม่อยู่บนเส้น หาทางอ้อมไปขึ้นเส้นก่อน ไม่พุ่งทะลุตึก
 						local lead = pathfindRoute(seat.Position, join[1])
@@ -1454,6 +1478,7 @@ local PADS = {
 -- แมพโหลดเฉพาะรอบตัว จุดที่อยู่ไกลจะมองไม่เห็น จึงจำพิกัดทุกจุดที่เคยผ่านไว้
 local padMemo = {
 	Spawner4 = { 7149.5, 635.5, -274.2 }, Spawner6 = { 6449.4, 635.6, -277.4 }, Impound5 = { 6509.1, 635.6, -277.5 },
+	Impound99 = { 4874.9, 635.6, -1422.6 }, -- จุดพาวสำรอง (พิกัดต้นเส้นที่อัดไว้)
 }
 pcall(function()
 	for k, v in pairs(HttpService:JSONDecode(readfile("Saimai_Pads.json"))) do
@@ -1514,7 +1539,13 @@ local function spawnCar(alive, replace, kind) -- replace=true คือคัน
 	if not walkTo(at, pad.label, alive, best and reachOf(best) or 6) then return false end
 	if not best then -- เดินมาจากพิกัดที่จำไว้ รอของจริงโหลด
 		waitFor(function() best = nearestPad(pad) return best ~= nil end, 5, alive)
-		if not best then setStatus("ถึง" .. pad.label .. "แล้วแต่ไม่เจอปุ่ม") return false end
+		if not best then
+			setStatus("ถึง" .. pad.label .. "แล้วแต่ไม่เจอปุ่ม")
+			if kind == "pound" and padMemo.Impound99 and (at - Vector3.new(4874.9, 635.6, -1422.6)).Magnitude < 5 then
+				padMemo.Impound99 = nil -- พิกัดสำรองใช้ไม่ได้ รอบหน้าไปจุดหลัก
+			end
+			return false
+		end
 	end
 
 	-- ดักคำตอบจากเซิร์ฟเวอร์ (หารหัสเบิกรถ) และจดไว้ใช้ตรวจปัญหา
@@ -1662,7 +1693,7 @@ function getInCar(alive)
 		end
 		if car and hrp and not lost and tries % 4 < 3 then
 			ok = board(car, alive) -- รถยังอยู่ ใช้คันเดิม
-		elseif (UI.pound or spawnFails >= (car and 1 or 2)) and canPound() then
+		elseif (UI.pound or spawnFails >= 1) and canPound() then
 			-- จุดเบิกไม่มีรถให้ = รถอยู่พาวด์ (คันที่ค้างอยู่ไกล ๆ ก็พาวกลับได้ถ้าไม่มีคนนั่ง)
 			setStatus("เบิกไม่ได้ ไปพาวรถ...")
 			local ran, result = pcall(spawnCar, alive, true, "pound")
