@@ -657,19 +657,39 @@ function STATS.ensureRun()
 	pcall(function()
 		local hum, ch = humanoid(), lp.Character
 		if not hum or seated() then return end
-		if hum.WalkSpeed > 11 or ch:GetAttribute("Saimai_LocoAnim") == "LocoSprint" then return end
-		if os.clock() - (STATS.runTried or -9) < 2 then return end
+		if hum.WalkSpeed > 11 or ch:GetAttribute("Saimai_LocoAnim") == "LocoSprint" then STATS.runFails = 0 return end
+		if hum.WalkSpeed < 5 then return end -- เกมตรึงตัวอยู่ ห้ามกด ไม่งั้นสลับไปมา
+		local fails = STATS.runFails or 0
+		if os.clock() - (STATS.runTried or -9) < (fails >= 6 and 10 or 1) then return end
 		local gui = lp.PlayerGui:FindFirstChild("SaimaiMobileControlsGui")
 		local layer = gui and gui:FindFirstChild("ButtonsLayer")
 		local btn = layer and layer:FindFirstChild("MBtn_sprint")
+		if not btn and gui then -- เผื่อเกมเปลี่ยนชื่อปุ่ม หาจากข้อความ
+			for _, o in ipairs(gui:GetDescendants()) do
+				if o:IsA("TextLabel") and (o.Text == "วิ่งเร็ว" or o.Text == "วิ่งไว") then btn = o.Parent break end
+			end
+		end
 		if not (btn and btn.Visible and gui.Enabled) then return end
-		STATS.runTried = os.clock()
-		local at = btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+		STATS.runTried, STATS.runFails = os.clock(), fails + 1
 		local input = game:GetService("VirtualInputManager")
-		input:SendTouchEvent(8, 0, at.X, at.Y)
-		task.wait(0.05)
-		input:SendTouchEvent(8, 2, at.X, at.Y)
-		task.wait(0.4) -- รอเกมปรับความเร็ว ก่อนคนเรียกจะจำค่าเดิม
+		local at = STATS.point and STATS.point(btn)
+			or (btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset())
+		if fails % 3 == 2 then -- ทัชไม่ติด 2 ครั้ง ลองคลิกเมาส์สลับ
+			input:SendMouseButtonEvent(at.X, at.Y, 0, true, game, 0)
+			task.wait(0.08)
+			input:SendMouseButtonEvent(at.X, at.Y, 0, false, game, 0)
+		else
+			input:SendTouchEvent(8, 0, at.X, at.Y)
+			task.wait(0.08)
+			input:SendTouchEvent(8, 2, at.X, at.Y)
+		end
+		task.wait(0.4) -- รอเกมปรับความเร็ว
+		if fails + 1 == 4 then -- กดแล้วไม่ติด แจ้งให้รู้ พร้อมค่าไว้ไล่ปัญหา
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("SendNotification", { Title = "กดปุ่มวิ่งไม่ติด", Duration = 8,
+					Text = ("speed %.1f | จุดกด %d,%d"):format(hum.WalkSpeed, at.X, at.Y) })
+			end)
+		end
 	end)
 end
 
@@ -1402,6 +1422,7 @@ function UI.teach()
 	return true
 end
 
+function STATS.point(btn) return screenPoint(btn) + tapFix end
 local TAPS = {
 	function(btn) -- ทัชจอ
 		local inset = game:GetService("GuiService"):GetGuiInset()
@@ -3017,6 +3038,13 @@ do
 		end
 	end)
 end
+
+task.spawn(function() -- เช็กปุ่มวิ่งตลอดตั้งแต่รันสคริปต์ ปิดอยู่ให้เปิด
+	while not Guard.dead do
+		if healthy() then STATS.ensureRun() end
+		task.wait(0.25)
+	end
+end)
 
 local function shutdown()
 	Guard.dead, Guard.restarting = true, false
