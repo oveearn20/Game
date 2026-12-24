@@ -113,8 +113,8 @@ do
 		table.insert(savedRoutes.pounds, pts)
 	end
 	-- รถอยู่บนเส้นจุดพาวไหน: คืนจุดที่เหลือไปจนสุดเส้น
-	function savedRoutes.fromPound(pos)
-		local best, at, dist = nil, 1, 40
+	function savedRoutes.fromPound(pos, radius)
+		local best, at, dist = nil, 1, radius or 200 -- รถอาจโผล่ที่จุดเบิกข้าง ๆ จุดพาว ไม่ได้อยู่บนเส้นพอดี
 		for _, r in ipairs(savedRoutes.pounds) do
 			for i, v in ipairs(r) do
 				if (v - pos).Magnitude < dist then best, at, dist = r, i, (v - pos).Magnitude end
@@ -965,19 +965,30 @@ local function driveTo(destKey, x, y, z)
 				local d = (v - p).Magnitude
 				if d < bd then idx, bd = i, d end
 			end
-			if presetRoute and bd > 40 then -- อยู่ไกลถนน (เช่นเพิ่งพาวรถ) หาทางออกไปหาเส้นก่อน ไม่พุ่งทะลุตึก
-				local join = savedRoutes.fromPound(p) -- มีเส้นที่อัดจากจุดพาว ใช้ก่อน
+			if presetRoute and (bd > 40 or STATS.pounded) then -- อยู่ไกลถนน (เช่นเพิ่งพาวรถ) หาทางออกไปหาเส้นก่อน ไม่พุ่งทะลุตึก
+				local join = savedRoutes.fromPound(p, STATS.pounded and 400 or nil) -- พาวมา = ต้องออกด้วยเส้นพาว
+				if not join then STATS.pounded = false end
+				STATS.join = join and math.floor((join[1] - p).Magnitude) or nil
 				if join then
 					bd = math.huge
 					for i, v in ipairs(route) do -- ไปต่อถนนหลักตรงจุดที่ใกล้ปลายเส้นที่สุด
 						local d = (v - join[#join]).Magnitude
 						if d < bd then idx, bd = i, d end
 					end
+					slowUntil = #join + 3
+					if STATS.join > 25 then -- ยังไม่อยู่บนเส้น หาทางอ้อมไปขึ้นเส้นก่อน ไม่พุ่งทะลุตึก
+						local lead = pathfindRoute(seat.Position, join[1])
+						if lead then
+							slowUntil += #lead
+							for _, v in ipairs(join) do lead[#lead + 1] = v end
+							join = lead
+						end
+					end
 				else
 					join = pathfindRoute(seat.Position, route[idx])
+					slowUntil = join and #join + 3 or 0
 				end
 				if join and my == token then
-					slowUntil = #join + 3
 					for i = idx, #route do join[#join + 1] = route[i] end
 					route, idx = join, 1
 				end
@@ -1158,7 +1169,12 @@ local function driveTo(destKey, x, y, z)
 			local dyaw = math.clamp(err, -turnLimit, turnLimit)
 
 			local want = maxSpeed * math.clamp(1 - math.abs(err) / 1.1, 0.25, 1)
-			if idx < slowUntil then want = math.min(want, 70) end
+			if STATS.pounded and idx >= slowUntil then STATS.pounded = false end -- พ้นเส้นพาวแล้ว
+			if idx < slowUntil then
+				want = math.min(want, 70)
+				setStatus(STATS.join and ("ขับตามเส้นพาว %d/%d (เริ่มห่างเส้น %d)"):format(idx, slowUntil - 3, STATS.join)
+					or "รถอยู่ไกลเส้นพาว หาทางออกถนนเอง")
+			end
 			local BRAKE_DIST = 70 -- เริ่มชะลอเมื่อเหลือระยะเท่านี้ก่อนถึงจุดหมาย (studs) ปรับได้ตรงนี้
 			if distToDest < BRAKE_DIST then
 				local slow = math.clamp(distToDest / BRAKE_DIST, 0, 1)
@@ -1651,6 +1667,7 @@ function getInCar(alive)
 			setStatus("เบิกไม่ได้ ไปพาวรถ...")
 			local ran, result = pcall(spawnCar, alive, true, "pound")
 			ok = ran and result
+			if ok or (myCar() and myCar() ~= car) then STATS.pounded = true end -- ขับออกรอบนี้ต้องใช้เส้นพาว
 			if myCar() and myCar() ~= car then poundTimes[#poundTimes + 1] = os.clock() end
 			if not ran then warn("[Saimai] พาวรถพลาด: " .. tostring(result)) end
 			spawnFails, UI.pound = 0, false -- ไม่ติดก็กลับไปลองจุดเบิกสลับกัน
@@ -1662,6 +1679,7 @@ function getInCar(alive)
 			if car then setStatus(lost and "รถหาย เบิกคันใหม่..." or "ขึ้นคันเดิมไม่ได้ เบิกใหม่...") end
 			local ran, result = pcall(spawnCar, alive, car ~= nil)
 			ok = ran and result
+			if ok then STATS.pounded = false end
 			if not ok then spawnFails += 1 end
 			if not ran then warn("[Saimai] เบิกรถพลาด: " .. tostring(result)) end
 		end
