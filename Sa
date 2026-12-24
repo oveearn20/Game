@@ -1,18 +1,31 @@
--- Saimai AutoDrive (Delta) -- อัดเส้นเอง 2 จุด: จุดตกปลา / Economy (ขายของ)
--- วิธีใช้:
---   1) นั่งรถ กด "⏺ อัดเส้น: ตกปลา" (หรือขายของ) แล้วขับเองไปจนถึงจุดหมาย
---   2) กดปุ่มเดิมซ้ำเพื่อหยุดอัด -> เซฟลงไฟล์ (ข้ามเซสชันได้)
---   3) ครั้งถัดไปกดปุ่มปลายทาง (ตกปลา/ขายของ) -> ใช้เส้นที่อัดเองเป็นเส้นหลักทันที
---   ถ้ายังไม่เคยอัด ปุ่มปลายทางจะ fallback ไปใช้ระบบ GPS เกม/Pathfinding เหมือนเดิม
---   * ถึงจุดตกปลา: เก็บรถ -> เดินไปจุดตก -> หันลงน้ำ -> ตกปลาออโต้ทันที
+-- Saimai AutoDrive รุ่นฟาร์ม 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
+local SRC = [==[
+-- Saimai AutoDrive (Delta) -- ฟาร์มตกปลาอัตโนมัติ เส้นทางฝังมาในไฟล์แล้ว (อัดเส้นใหม่ใช้ SaimaiRouteRec.lua)
 
+local genv = (getgenv and getgenv()) or _G
+genv.SaimaiGen = (genv.SaimaiGen or 0) + 1 -- รันซ้อนกันตอนโหลด (autoexec + โหลดเอง) เหลือตัวล่าสุดตัวเดียว
+local gen = genv.SaimaiGen
+if not game:IsLoaded() then game.Loaded:Wait() end
 local Players = game:GetService("Players")
+while not Players.LocalPlayer do task.wait(0.1) end
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local PathfindingService = game:GetService("PathfindingService")
 local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
 local lp = Players.LocalPlayer
+lp:WaitForChild("PlayerGui")
+do -- รันเองหลังเข้าเกมใหม่: รอรีโมตที่ต้องใช้ให้มาครบก่อน (รวมไม่เกิน 40 วิ)
+	local t = os.clock()
+	for _, name in ipairs({ "RPSet2", "SaimaiVending", "SaimaiFarmSell", "VehicleGarageAction" }) do
+		while not RS:FindFirstChild(name) and os.clock() - t < 40 do task.wait(0.2) end
+	end
+	local set = RS:FindFirstChild("RPSet2")
+	while set and not (set:FindFirstChild("Push") and set:FindFirstChild("Request")) and os.clock() - t < 40 do task.wait(0.2) end
+end
+
+if gen ~= genv.SaimaiGen then return end
 
 -- พิกัดจากตาราง MapPOIs ของเกม
 local DEST = {
@@ -21,27 +34,10 @@ local DEST = {
 }
 
 -- ====== อัดเส้นเอง ======
-local RECORD_DIST = 10 -- เก็บจุดใหม่ทุกๆ ~10 studs ที่ขับไป (แก้ค่านี้ถ้าอยากละเอียด/หยาบกว่านี้)
 local RECORD_FILE_PREFIX = "Saimai_Route_" -- ไฟล์: Saimai_Route_fish.json / Saimai_Route_sell.json
 
 local savedRoutes = {} -- [key] = { Vector3, Vector3, ... }
-local recording = false
-local recordKey = nil
-local recordPts = nil
-local recordConn = nil
-
 local function routeFile(key) return RECORD_FILE_PREFIX .. key .. ".json" end
-
-local function saveRoute(key, pts)
-	local data = table.create(#pts)
-	for i, v in ipairs(pts) do
-		data[i] = { v.X, v.Y, v.Z }
-	end
-	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, data)
-	if not ok then return false end
-	local ok2 = pcall(writefile, routeFile(key), encoded)
-	return ok2
-end
 
 local function loadRoute(key)
 	local ok, raw = pcall(readfile, routeFile(key))
@@ -53,6 +49,82 @@ local function loadRoute(key)
 		pts[i] = Vector3.new(p[1], p[2], p[3])
 	end
 	return pts
+end
+
+-- เส้นจากจุดพาวไปถนนหลัก: ใส่จุดละเส้น รูปแบบ { { {x,y,z}, ... }, ... }
+local POUND_ROUTES = {
+	{ -- จุดพาว Impound5 -> ถนนหลัก (81 จุด)
+		{6495.5,635.4,-251.8}, {6502.4,635.4,-250.9}, {6510.3,635.4,-249.9}, {6517.6,635.4,-248.9}, {6525.6,635.4,-247.9},
+		{6533.5,635.4,-246.9}, {6541.0,635.4,-245.9}, {6549.4,635.4,-245.1}, {6557.9,635.4,-244.6}, {6565.7,635.4,-244.2},
+		{6573.9,635.4,-243.9}, {6582.5,635.4,-243.5}, {6589.7,635.4,-243.2}, {6596.8,635.4,-242.8}, {6604.4,635.4,-242.5},
+		{6612.8,635.4,-242.1}, {6621.4,635.4,-241.7}, {6630.0,635.4,-241.3}, {6638.5,635.4,-240.9}, {6646.8,635.4,-240.5},
+		{6655.1,635.4,-240.0}, {6663.2,635.4,-239.6}, {6671.2,635.4,-239.2}, {6679.1,635.4,-238.9}, {6686.9,635.4,-238.9},
+		{6694.5,635.4,-239.5}, {6701.7,635.5,-241.3}, {6708.3,635.5,-244.1}, {6715.1,635.5,-248.9}, {6720.4,635.5,-254.7},
+		{6724.1,635.5,-261.6}, {6726.3,635.5,-269.4}, {6727.6,635.5,-277.3}, {6728.8,635.4,-285.1}, {6729.8,635.4,-292.6},
+		{6730.4,635.4,-300.0}, {6729.8,635.5,-307.0}, {6728.1,635.4,-314.5}, {6726.3,635.4,-321.7}, {6724.6,635.4,-328.7},
+		{6722.8,635.4,-336.1}, {6721.2,635.4,-343.3}, {6719.8,635.4,-350.8}, {6718.9,635.4,-358.0}, {6717.9,635.4,-365.4},
+		{6716.8,635.4,-372.9}, {6715.8,635.4,-380.3}, {6714.8,635.4,-387.4}, {6714.2,635.4,-394.7}, {6714.7,635.4,-401.9},
+		{6715.1,635.4,-409.1}, {6715.6,635.4,-416.8}, {6716.0,635.4,-423.9}, {6716.5,635.4,-431.4}, {6717.0,635.4,-438.6},
+		{6717.5,635.4,-446.1}, {6717.9,635.4,-453.2}, {6718.4,635.4,-460.5}, {6718.9,635.4,-467.9}, {6719.4,635.4,-475.2},
+		{6719.9,635.4,-482.2}, {6720.4,635.4,-489.3}, {6720.9,635.4,-496.5}, {6721.4,635.4,-503.6}, {6721.9,635.4,-510.8},
+		{6721.7,635.4,-518.1}, {6718.6,635.4,-525.1}, {6712.4,635.4,-529.2}, {6705.1,635.4,-530.2}, {6697.9,635.4,-531.1},
+		{6690.6,635.4,-532.0}, {6683.4,635.4,-532.9}, {6676.4,635.4,-533.8}, {6669.3,635.4,-534.7}, {6661.7,635.4,-535.7},
+		{6654.2,635.4,-536.4}, {6646.8,635.4,-536.2}, {6639.6,635.4,-536.0}, {6632.5,635.4,-535.8}, {6625.4,635.4,-535.7},
+		{6618.3,635.4,-535.5},
+	},
+	{ -- จุดสำรอง (เผื่อบัคไปเกิดอีกที่) -> ถนนหลัก (149 จุด)
+		{4874.9,635.6,-1422.6}, {4881.8,635.6,-1424.1}, {4888.4,635.6,-1427.4}, {4894.9,635.6,-1430.5}, {4901.6,635.6,-1433.8},
+		{4908.3,635.6,-1436.9}, {4915.4,635.6,-1439.5}, {4923.0,635.6,-1440.2}, {4930.0,635.6,-1438.1}, {4935.4,635.5,-1433.4},
+		{4940.1,635.4,-1427.8}, {4944.8,635.4,-1422.3}, {4949.3,635.4,-1416.6}, {4951.8,635.4,-1409.6}, {4952.8,635.4,-1402.4},
+		{4954.0,635.4,-1395.4}, {4955.2,635.4,-1388.3}, {4956.4,635.4,-1380.7}, {4957.5,635.4,-1373.6}, {4958.6,635.4,-1365.9},
+		{4959.3,635.4,-1358.2}, {4959.5,635.4,-1349.6}, {4959.6,635.4,-1341.9}, {4959.7,635.4,-1334.8}, {4959.8,635.4,-1327.2},
+		{4959.9,635.4,-1318.8}, {4960.0,635.4,-1310.4}, {4960.1,635.4,-1301.5}, {4960.1,635.4,-1292.3}, {4960.2,635.4,-1285.1},
+		{4960.3,635.5,-1276.6}, {4960.4,635.8,-1268.4}, {4960.5,636.5,-1260.0}, {4960.7,637.3,-1251.3}, {4960.8,638.1,-1242.8},
+		{4960.8,638.9,-1235.3}, {4960.9,639.8,-1228.3}, {4961.0,641.3,-1219.2}, {4961.0,642.7,-1211.8}, {4961.1,644.2,-1203.5},
+		{4961.1,645.6,-1196.4}, {4961.1,647.3,-1188.5}, {4961.1,649.5,-1179.9}, {4961.1,651.8,-1171.7}, {4961.1,654.2,-1163.4},
+		{4961.0,656.3,-1155.5}, {4960.9,658.4,-1146.8}, {4960.8,660.3,-1137.0}, {4960.4,661.6,-1128.5}, {4959.9,662.6,-1121.5},
+		{4959.0,664.0,-1112.0}, {4958.1,665.0,-1103.2}, {4957.3,665.6,-1095.8}, {4956.3,666.2,-1085.9}, {4955.2,666.8,-1076.8},
+		{4953.9,667.3,-1065.9}, {4952.7,667.3,-1055.7}, {4951.4,667.1,-1045.5}, {4950.4,666.8,-1036.1}, {4949.7,666.7,-1028.3},
+		{4949.1,666.6,-1017.9}, {4948.7,666.6,-1007.4}, {4948.5,666.6,-997.7}, {4948.4,666.6,-989.7}, {4948.5,666.6,-979.1},
+		{4948.7,666.6,-968.4}, {4948.9,666.6,-961.3}, {4949.1,666.6,-954.2}, {4949.3,666.6,-947.0}, {4949.7,666.6,-936.2},
+		{4949.9,666.6,-929.0}, {4950.2,666.6,-921.8}, {4950.5,666.5,-911.9}, {4950.8,666.2,-903.7}, {4951.0,665.8,-896.5},
+		{4951.3,665.1,-889.2}, {4951.5,664.3,-882.0}, {4951.8,663.4,-874.7}, {4952.0,662.3,-867.4}, {4952.3,661.1,-860.2},
+		{4952.5,659.7,-853.0}, {4952.7,658.2,-845.8}, {4953.0,656.7,-838.6}, {4953.4,654.4,-827.8}, {4953.8,651.9,-818.0},
+		{4954.1,649.7,-810.0}, {4954.3,647.7,-802.9}, {4954.6,645.7,-795.9}, {4954.9,643.8,-788.8}, {4955.2,641.7,-778.0},
+		{4955.4,640.5,-770.8}, {4955.8,638.8,-759.9}, {4956.0,637.5,-749.9}, {4956.3,636.9,-742.6}, {4956.5,636.3,-734.4},
+		{4956.7,635.7,-727.1}, {4957.0,635.3,-719.8}, {4957.3,634.9,-709.7}, {4957.5,634.8,-702.5}, {4957.8,634.9,-694.4},
+		{4958.0,634.9,-687.1}, {4958.2,635.0,-680.0}, {4958.5,635.0,-669.2}, {4958.7,635.1,-662.1}, {4959.1,635.1,-651.4},
+		{4959.4,635.1,-640.9}, {4959.8,635.1,-631.0}, {4960.2,635.1,-621.8}, {4960.7,635.2,-613.1}, {4961.1,635.3,-605.7},
+		{4961.7,635.4,-597.7}, {4962.2,635.4,-588.7}, {4962.6,635.4,-581.3}, {4963.1,635.4,-573.9}, {4963.5,635.4,-566.9},
+		{4963.9,635.4,-559.4}, {4962.6,635.4,-552.4}, {4958.1,635.4,-546.9}, {4951.7,635.4,-544.1}, {4945.1,635.4,-541.6},
+		{4937.8,635.4,-541.1}, {4931.1,635.5,-544.2}, {4924.9,635.4,-548.1}, {4918.4,635.4,-550.8}, {4911.2,635.4,-552.1},
+		{4904.1,635.4,-553.5}, {4896.5,635.4,-555.0}, {4888.6,635.4,-556.5}, {4881.4,635.4,-558.0}, {4873.6,635.4,-559.3},
+		{4865.0,635.4,-560.2}, {4857.9,635.5,-560.4}, {4849.5,635.4,-560.3}, {4841.6,635.4,-560.0}, {4834.2,635.4,-559.5},
+		{4826.1,635.4,-558.6}, {4817.9,635.4,-556.6}, {4809.7,635.4,-553.7}, {4802.5,635.4,-550.9}, {4795.1,635.4,-547.8},
+		{4787.8,635.4,-544.8}, {4780.6,635.4,-541.8}, {4773.1,635.4,-538.7}, {4766.1,635.4,-535.8}, {4759.6,635.4,-533.0},
+		{4752.6,635.4,-529.7}, {4745.6,635.4,-525.9}, {4740.1,635.4,-521.2}, {4736.6,635.5,-514.7},
+	},
+}
+savedRoutes.pounds = {}
+do
+	for _, r in ipairs(POUND_ROUTES) do
+		local pts = {}
+		for i, v in ipairs(r) do pts[i] = Vector3.new(v[1], v[2], v[3]) end
+		table.insert(savedRoutes.pounds, pts)
+	end
+	-- รถอยู่บนเส้นจุดพาวไหน: คืนจุดที่เหลือไปจนสุดเส้น
+	function savedRoutes.fromPound(pos)
+		local best, at, dist = nil, 1, 40
+		for _, r in ipairs(savedRoutes.pounds) do
+			for i, v in ipairs(r) do
+				if (v - pos).Magnitude < dist then best, at, dist = r, i, (v - pos).Magnitude end
+			end
+		end
+		if not best then return nil end
+		local out = {}
+		for i = at, #best do out[#out + 1] = best[i] end
+		return out
+	end
 end
 
 -- เส้นทางที่อัดไว้แล้ว ฝังมากับสคริปต์เลย (ขาย->ตกปลา 254 จุด, ตกปลา->ขาย 240 จุด)
@@ -131,7 +203,7 @@ if env.AutoFishStop then pcall(env.AutoFishStop) end
 local CFG_FILE = "Saimai_Config.json"
 -- ค่าเริ่มต้น ปรับแล้วจะจำไว้ในไฟล์ ใช้ต่อรอบหน้า
 local CFG = { carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
-	winX = 70, winY = -165, bubX = 14, bubY = -25, mini = false, ver = 2 }
+	winX = 70, winY = -165, bubX = 14, bubY = -25, mini = false, auto = false, ver = 2 }
 pcall(function()
 	local saved = HttpService:JSONDecode(readfile(CFG_FILE))
 	-- ไฟล์จากรุ่นเก่า: ใช้ค่าเริ่มต้นใหม่ของ ขับรถ / วิ่ง / อาหาร
@@ -156,7 +228,7 @@ local function humanoid() return lp.Character and lp.Character:FindFirstChildOfC
 local function rootPart() return lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") end
 local function healthy()
 	local h = humanoid()
-	return h ~= nil and h.Health > 0 and rootPart() ~= nil
+	return h ~= nil and h.Health > 0 and rootPart() ~= nil and lp:GetAttribute("SaimaiDead") ~= true
 end
 local FISH_IDS = { "Fish", "Mackerel", "Squid", "Salmon", "Crab", "Tuna", "Shark" }
 local function fishCount()
@@ -173,6 +245,24 @@ local function remoteAt(folder, name)
 	local f = RS:FindFirstChild(folder)
 	return f and f:FindFirstChild(name)
 end
+-- ถามเซิร์ฟเวอร์แบบมีเวลาจำกัด ถ้าไม่ตอบจะไม่ค้างรอตลอดไป
+local function ask(remote, timeout, ...)
+	if not remote then return false, "ไม่เจอรีโมต" end
+	local args = table.pack(...)
+	local done, ok, res = false, false, nil
+	task.spawn(function()
+		ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, args.n)) end)
+		done = true
+	end)
+	local t = os.clock()
+	while not done and os.clock() - t < timeout do task.wait(0.05) end
+	if not done then return false, "เซิร์ฟเวอร์ไม่ตอบ" end
+	return ok, res
+end
+-- ตัวเฝ้าระบบ: at = เวลาที่เห็นว่ายังทำงานอยู่, strikes = กู้ติดกันกี่ครั้งโดยไม่มีอะไรคืบหน้า
+local Guard = { at = os.clock(), strikes = 0, restarting = false, dead = false }
+function Guard.touch() Guard.at = os.clock() end
+local function dataReady() return lp:GetAttribute("SaimaiBagItem_Balt") ~= nil end -- กระเป๋ายังไม่โหลดจะอ่านได้ 0 หมด
 local function waitFor(cond, timeout, alive)
 	local t = os.clock()
 	while alive() and not cond() do
@@ -187,10 +277,10 @@ local Fish = { on = false, run = 0, got = 0, lost = 0, margin = 0.04, last = 0 }
 do
 	local push, request = remoteAt("RPSet2", "Push"), remoteAt("RPSet2", "Request")
 	local conn
-	local acked, castAt = false, 0
+	local acked, castAt, ended = false, 0, false
 
 	function Fish.cast()
-		castAt, Fish.last, acked = os.clock(), os.clock(), false
+		castAt, Fish.last, acked, ended = os.clock(), os.clock(), false, false
 		setStatus("เหวี่ยงเบ็ด...")
 		if request then task.spawn(function() pcall(function() request:InvokeServer("fishCast") end) end) end
 	end
@@ -199,7 +289,10 @@ do
 		conn = push.OnClientEvent:Connect(function(data)
 			if not Fish.on or type(data) ~= "table" then return end
 			local kind = data.kind
-			if type(kind) == "string" and kind:sub(1, 4) == "fish" then Fish.alive = os.clock() end
+			if type(kind) == "string" and kind:sub(1, 4) == "fish" then
+				Fish.alive = os.clock()
+				ended = kind == "fishGameEnd"
+			end
 			if kind == "fishCast" then
 				acked, Fish.last = true, os.clock()
 				setStatus("รอปลากินเบ็ด...")
@@ -212,7 +305,8 @@ do
 				if not (spec and spec.id == "timing") then setStatus("เจอมินิเกมแบบใหม่ กดเอง") return end
 				setStatus("ปลากินเบ็ด! กด...")
 				-- กดทันทีที่เข็มเข้าโซน (margin ปรับเองถ้าหลุด)
-				local target = spec.centers[1] - (spec.zone or 0.5) / 2 + Fish.margin
+				local zone = spec.zone or 0.5
+				local target = spec.centers[1] - zone / 2 + math.min(Fish.margin, zone * 0.6)
 				task.delay(math.max(target * spec.periods[1] / 2, 0.12), function()
 					if Fish.on and my == Fish.run and request then
 						pcall(function()
@@ -224,10 +318,12 @@ do
 				Fish.last = os.clock()
 				if data.success then
 					Fish.got += 1
+					Fish.dry = 0
 					setStatus("ได้ปลา ✔")
 				else
 					Fish.lost += 1
-					Fish.margin = math.min(Fish.margin + 0.03, 0.2) -- กดลึกเข้าโซนขึ้น
+					Fish.margin += 0.03 -- กดลึกเข้าโซนขึ้น สุดแล้ววนกลับมาเริ่มใหม่ ไม่ค้างที่ค่าเสีย
+					if Fish.margin > 0.2 then Fish.margin = 0.02 end
 					setStatus("หลุด: " .. tostring(data.reason))
 				end
 			end
@@ -247,6 +343,7 @@ do
 	function Fish.stalled()
 		local now = os.clock()
 		if not acked and now - castAt > 3 then return true end
+		if ended and now - Fish.last > 3 then return true end -- จบตัวก่อนแล้วเกมไม่เหวี่ยงต่อให้ เหวี่ยงเอง
 		if now - Fish.last > 14 then return true end -- ปลากินช้าสุดราว 8 วิ
 		local pg = lp:FindFirstChild("PlayerGui")
 		local gui = pg and pg:FindFirstChild("RPSet2Gui")
@@ -317,9 +414,9 @@ local function hop(target, alive, maxDist)
 	local unit = (target - from).Unit
 	local look = hrp.CFrame.LookVector
 	hrp.Anchored = true
-	for i = 1, math.ceil(reach / 5) do
+	for i = 1, math.ceil(reach / 3) do
 		if not (alive() and hrp.Parent) then break end
-		local step = math.min(i * 5, reach)
+		local step = math.min(i * 3, reach)
 		local pos = from + unit * step + Vector3.new(0, step < reach and 1.5 or 0, 0)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
@@ -329,14 +426,6 @@ local function hop(target, alive, maxDist)
 	task.wait(0.4)
 	return hrp.Parent ~= nil
 end
-local function wet(pos)
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = { lp.Character }
-	local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), rp)
-	return hit == nil or hit.Material == Enum.Material.Water
-end
-
 -- ===== หาเส้นทาง: โล่งเดินตรง มีอะไรขวางค่อยคำนวณทางอ้อม (ไกลสุด 300) =====
 local planPath, markBad, walkable
 do
@@ -346,6 +435,9 @@ do
 
 	local rp, op
 	local function refresh()
+		for k, untilAt in pairs(bad) do
+			if untilAt < os.clock() then bad[k] = nil end -- ล้างของเก่า ไม่ให้สะสมทั้งวัน
+		end
 		local ignore = {}
 		for _, pl in ipairs(Players:GetPlayers()) do
 			if pl.Character then ignore[#ignore + 1] = pl.Character end
@@ -414,12 +506,17 @@ do
 		local open, seen = { first }, { ["0:0"] = first }
 		local best, bestH, count = first, first.f, 0
 		local goal
-		while #open > 0 and count < 9000 and alive() do
+		local began, slice = os.clock(), os.clock()
+		while #open > 0 and count < 9000 and alive() and os.clock() - began < 9 do
 			local n = pop(open)
 			if not n.closed then
 				n.closed = true
 				count += 1
-				if count % 150 == 0 then task.wait() end
+				if os.clock() - slice > 0.02 then -- แบ่งคิดทีละนิด เครื่องช้าก็ไม่ค้างจอ
+					task.wait()
+					slice = os.clock()
+					Guard.touch()
+				end
 				local d = h(n.pos.X, n.pos.Z)
 				if d < bestH then best, bestH = n, d end
 				if d <= math.max(radius, cell) then goal = n break end
@@ -529,15 +626,37 @@ local function backOff(alive, setMove)
 	setMove(Vector3.zero)
 end
 
+-- กดปุ่ม "วิ่งไว" ของเกมให้เอง (ปุ่มสลับ: ปิด WalkSpeed 7.2 / เปิด 15.5 ตอนยืน, 23.5 ตอนวิ่ง) จาก RunSpy
+function STATS.ensureRun()
+	pcall(function()
+		local hum, ch = humanoid(), lp.Character
+		if not hum or seated() then return end
+		if hum.WalkSpeed > 11 or ch:GetAttribute("Saimai_LocoAnim") == "LocoSprint" then return end
+		if os.clock() - (STATS.runTried or -9) < 2 then return end
+		local gui = lp.PlayerGui:FindFirstChild("SaimaiMobileControlsGui")
+		local layer = gui and gui:FindFirstChild("ButtonsLayer")
+		local btn = layer and layer:FindFirstChild("MBtn_sprint")
+		if not (btn and btn.Visible and gui.Enabled) then return end
+		STATS.runTried = os.clock()
+		local at = btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+		local input = game:GetService("VirtualInputManager")
+		input:SendTouchEvent(8, 0, at.X, at.Y)
+		task.wait(0.05)
+		input:SendTouchEvent(8, 2, at.X, at.Y)
+		task.wait(0.4) -- รอเกมปรับความเร็ว ก่อนคนเรียกจะจำค่าเดิม
+	end)
+end
+
 local function walkOnce(target, alive, radius)
 	freeBody()
+	STATS.ensureRun()
 	local hum, hrp = humanoid(), rootPart()
 	if not (hum and hrp) then return false end
 
-	local moveDir, oldSpeed = Vector3.zero, hum.WalkSpeed
+	local moveDir, beat = Vector3.zero, os.clock()
 	RunService:BindToRenderStep("SaimaiWalk", Enum.RenderPriority.Input.Value + 1, function()
-		hum.WalkSpeed = CFG.walkSpeed
-		hum:Move(moveDir, false)
+		-- ลูปเดินเงียบไปเกิน 0.7 วิ = ค้าง ปล่อยปุ่มเดินทันที ไม่งั้นตัวละครเดินเตลิด
+		hum:Move(os.clock() - beat < 0.7 and moveDir or Vector3.zero, false)
 	end)
 
 	local function flatTo(v) return Vector3.new(v.X - hrp.Position.X, 0, v.Z - hrp.Position.Z) end
@@ -559,6 +678,8 @@ local function walkOnce(target, alive, radius)
 	local done = false
 
 	while alive() and hum.Health > 0 and hrp.Parent and os.clock() < deadline do
+		beat = os.clock()
+		task.spawn(STATS.ensureRun)
 		local goal = flatTo(target)
 		if goal.Magnitude < radius then done = true break end
 
@@ -582,7 +703,7 @@ local function walkOnce(target, alive, radius)
 				stuck += 1
 				hum.Jump = true
 				markBad(hrp.Position + dir * 3)
-				backOff(alive, function(v) moveDir = v end)
+				backOff(alive, function(v) moveDir, beat = v, os.clock() end)
 				if stuck >= 3 then -- อ้อมแล้วยังไม่หลุด ค่อยวาปออกนิดเดียว
 					moveDir = Vector3.zero
 					setStatus("ติดจริง วาปออกไปนิด")
@@ -608,7 +729,6 @@ local function walkOnce(target, alive, radius)
 
 	RunService:UnbindFromRenderStep("SaimaiWalk")
 	hum:Move(Vector3.zero, false)
-	hum.WalkSpeed = oldSpeed
 	return done
 end
 
@@ -671,7 +791,7 @@ local function faceWater()
 end
 
 -- จุดตก: ใช้จุดที่บันทึกจากตัวเทสวาปก่อน ถ้ามีคนยืนอยู่จะย้ายไปข้าง ๆ
-local applyNear
+local applyNear, nextSpot
 do
 	local base, waterDir, shift = STAND_POS, nil, 0
 	local function groundY(pos)
@@ -688,6 +808,23 @@ do
 			if other and (other.Position - pos).Magnitude < 3.5 then return true end
 		end
 		return false
+	end
+	local turn = 0
+	function nextSpot() -- ตกไม่ขึ้นหลายรอบ ลองจุดข้าง ๆ วนไป
+		local order = { 4, -4, 8, -8, 0 }
+		local side = waterDir and Vector3.new(-waterDir.Z, 0, waterDir.X)
+		if not side then return end
+		local origin = STAND_POS - side * shift
+		local y = groundY(origin)
+		for _ = 1, #order do
+			turn = turn % #order + 1
+			local c = origin + side * order[turn]
+			local gy = groundY(c)
+			if order[turn] ~= shift and not taken(c) and (order[turn] == 0 or (y and gy and math.abs(gy - y) < 1.5)) then
+				shift = order[turn]
+				return
+			end
+		end
 	end
 	function applyNear()
 		local point
@@ -715,73 +852,6 @@ do
 			end
 		end
 		STAND_POS = pos
-	end
-end
-
--- ====== อัดเส้น: เริ่ม/หยุด ======
-local recordBtns = {}
-local function refreshRecordBtn(key)
-	local b = recordBtns[key]
-	if not b then return end
-	if recording and recordKey == key then
-		b.Text = "⏺ กำลังอัด (กดเพื่อหยุด+เซฟ)"
-		b.BackgroundColor3 = Color3.fromRGB(180, 70, 70)
-	else
-		local label = (DEST[1].key == key and DEST[1].label) or DEST[2].label
-		b.Text = "⏺ อัดเส้น: " .. label
-		b.BackgroundColor3 = Color3.fromRGB(70, 110, 160)
-	end
-end
-
-local function stopRecording(save)
-	if recordConn then recordConn:Disconnect(); recordConn = nil end
-	if save and recordKey and recordPts and #recordPts >= 2 then
-		if saveRoute(recordKey, recordPts) then
-			savedRoutes[recordKey] = recordPts
-			setStatus(("เซฟเส้น %s แล้ว (%d จุด)"):format(recordKey, #recordPts))
-		else
-			setStatus("เซฟไฟล์ไม่สำเร็จ (executor ไม่รองรับ writefile?)")
-		end
-	end
-	local k = recordKey
-	recording, recordKey, recordPts = false, nil, nil
-	if k then refreshRecordBtn(k) end
-end
-
-local function startRecording(key)
-	if recording then stopRecording(true) end
-	local car = currentCar()
-	if not car then
-		setStatus("ขึ้นรถก่อน (นั่งที่คนขับ)")
-		return
-	end
-	recording, recordKey, recordPts = true, key, {}
-	refreshRecordBtn(key)
-	setStatus("กำลังอัดเส้น... ขับไปจนถึงจุดหมายแล้วกดปุ่มซ้ำเพื่อหยุด")
-	local lastPos = car:GetPivot().Position
-	recordPts[1] = lastPos
-	recordConn = RunService.Heartbeat:Connect(function()
-		if not recording then return end
-		local c = currentCar()
-		if not c then
-			setStatus("ลงจากรถ -- หยุดอัดแล้ว (ยังไม่เซฟ)")
-			stopRecording(false)
-			return
-		end
-		local pos = c:GetPivot().Position
-		if (pos - lastPos).Magnitude >= RECORD_DIST then
-			recordPts[#recordPts + 1] = pos
-			lastPos = pos
-			setStatus(("กำลังอัด... เก็บไปแล้ว %d จุด"):format(#recordPts))
-		end
-	end)
-end
-
-local function toggleRecording(key)
-	if recording and recordKey == key then
-		stopRecording(true)
-	else
-		startRecording(key)
 	end
 end
 
@@ -834,7 +904,6 @@ local function stopAll(msg)
 	token += 1
 	Drive.busy = false
 	clearGameWaypoint()
-	if recording then stopRecording(true) end
 	if msg then setStatus(msg) end
 end
 
@@ -889,11 +958,29 @@ local function driveTo(destKey, x, y, z)
 		end
 		route = withDest(route)
 		local lastFetch, idx = os.clock(), 1
+		local slowUntil = 0 -- ช่วงจากจุดพาวออกถนน ขับช้าลงกันแหกโค้ง
 		do -- เริ่มจากจุดบนเส้นที่ใกล้รถที่สุด
 			local p, bd = car:GetPivot().Position, math.huge
 			for i, v in ipairs(route) do
 				local d = (v - p).Magnitude
 				if d < bd then idx, bd = i, d end
+			end
+			if presetRoute and bd > 40 then -- อยู่ไกลถนน (เช่นเพิ่งพาวรถ) หาทางออกไปหาเส้นก่อน ไม่พุ่งทะลุตึก
+				local join = savedRoutes.fromPound(p) -- มีเส้นที่อัดจากจุดพาว ใช้ก่อน
+				if join then
+					bd = math.huge
+					for i, v in ipairs(route) do -- ไปต่อถนนหลักตรงจุดที่ใกล้ปลายเส้นที่สุด
+						local d = (v - join[#join]).Magnitude
+						if d < bd then idx, bd = i, d end
+					end
+				else
+					join = pathfindRoute(seat.Position, route[idx])
+				end
+				if join and my == token then
+					slowUntil = #join + 3
+					for i = idx, #route do join[#join + 1] = route[i] end
+					route, idx = join, 1
+				end
 			end
 		end
 
@@ -910,7 +997,7 @@ local function driveTo(destKey, x, y, z)
 		rp.FilterDescendantsInstances = filterList
 		local PROBE_UP = 60 -- ยกจุดเริ่ม raycast ให้สูงพอ กันพลาดเวลาขึ้นสะพาน/ทางลาด (เดิม 30 น้อยไปจมใต้สะพานได้)
 		local function groundAt(px, pz, fromY)
-			local hit = workspace:Raycast(Vector3.new(px, fromY + PROBE_UP, pz), Vector3.new(0, -300, 0), rp)
+			local hit = workspace:Raycast(Vector3.new(px, fromY + (presetRoute and 10 or PROBE_UP), pz), Vector3.new(0, -300, 0), rp)
 			return hit and hit.Position.Y or nil
 		end
 
@@ -959,14 +1046,6 @@ local function driveTo(destKey, x, y, z)
 				end
 			end
 		end
-		do -- debug: เปิดคอนโซล Delta ดูว่าเจอล้อกี่ชิ้น หมุนได้จริงกี่ชิ้น (safe=true เท่านั้นที่จะหมุน)
-			local info = {}
-			for _, w in ipairs(wheels) do
-				info[#info + 1] = w.part.Name .. ":" .. (w.safe and "safe-spin" or "same-assembly-skip")
-			end
-			print(("[SaimaiAutoDrive] เจอล้อ %d ชิ้น: %s"):format(#wheels, table.concat(info, ", ")))
-		end
-
 		local function spinWheels(dirv, upv, spd, dt)
 			local rollAxis = upv:Cross(dirv)
 			for _, w in ipairs(wheels) do
@@ -989,21 +1068,29 @@ local function driveTo(destKey, x, y, z)
 
 		-- เบรกจริงตอนถึงจุดหมาย: ถ้ากดปุ่มตอนยังเหยียบคันเร่งอยู่ Throttle/Steer ของ VehicleSeat จะค้าง
 		-- พอ autodrive เลิกคุม รถเลยวิ่งต่อเองด้วยแรงเกมจริง -- ต้องสั่ง Throttle=0 ด้วย ไม่ใช่แค่ zero velocity
-		local function brake()
-			resetWheels()
-			for _, p in ipairs(car:GetDescendants()) do
-				if p:IsA("BasePart") and not wheelParts[p] then
+		-- เก็บรายชื่อชิ้นส่วนไว้ครั้งเดียว ไม่ไล่ทั้งคันทุกเฟรม (ตัวกินเครื่องหลักตอนขับ)
+		local body = {}
+		for _, p in ipairs(car:GetDescendants()) do
+			if p:IsA("BasePart") and not wheelParts[p] then body[#body + 1] = p end
+		end
+		local function still()
+			for _, p in ipairs(body) do
+				if p.Parent then
 					p.AssemblyLinearVelocity = Vector3.zero
 					p.AssemblyAngularVelocity = Vector3.zero
 				end
 			end
+		end
+		local function brake()
+			resetWheels()
+			still()
 			if seat:IsA("VehicleSeat") then
 				pcall(function() seat.Throttle = 0; seat.Steer = 0 end)
 			end
 		end
 
 		local speed = 0
-		local bestLeft, progressAt = math.huge, os.clock()
+		local bestLeft, bestIdx, progressAt = math.huge, idx, os.clock()
 		local TURN_RATE = 2.2
 		local lastT = os.clock()
 
@@ -1058,7 +1145,8 @@ local function driveTo(destKey, x, y, z)
 
 			-- ติดอยู่กับที่นานเกินไป -> เลิกแล้วให้ลูปลองใหม่
 			if distToDest < bestLeft - 5 then bestLeft, progressAt = distToDest, now end
-			if now - progressAt > 25 then setStatus("รถติด") break end
+			if presetRoute and idx > bestIdx then bestIdx, progressAt = idx, now end -- ช่วงถนนอ้อม ระยะตรงไม่ลดแต่ยังไปต่อ
+			if now - progressAt > 15 then setStatus("รถติด") break end
 
 			local fwd = seat.CFrame.LookVector * (flipFront and -1 or 1)
 			fwd = Vector3.new(fwd.X, 0, fwd.Z)
@@ -1070,6 +1158,7 @@ local function driveTo(destKey, x, y, z)
 			local dyaw = math.clamp(err, -turnLimit, turnLimit)
 
 			local want = maxSpeed * math.clamp(1 - math.abs(err) / 1.1, 0.25, 1)
+			if idx < slowUntil then want = math.min(want, 70) end
 			local BRAKE_DIST = 70 -- เริ่มชะลอเมื่อเหลือระยะเท่านี้ก่อนถึงจุดหมาย (studs) ปรับได้ตรงนี้
 			if distToDest < BRAKE_DIST then
 				local slow = math.clamp(distToDest / BRAKE_DIST, 0, 1)
@@ -1084,17 +1173,12 @@ local function driveTo(destKey, x, y, z)
 
 			local gy = groundAt(newPos.X, newPos.Z, pos.Y)
 			local targetY = gy and (gy + heightAbove) or pos.Y
+			-- เส้นที่อัดไว้รู้ความสูงถนนอยู่แล้ว: raycast โดนหลังคา/สะพาน/รถคันอื่น ให้เชื่อเส้น รถจะไม่ลอยหรือจม
+			if presetRoute and bd < 40 and math.abs(targetY - route[idx].Y) > 5 then targetY = route[idx].Y end
 			newPos = Vector3.new(newPos.X, pos.Y + (targetY - pos.Y) * math.min(1, dt * 10), newPos.Z)
 
 			car:PivotTo(CFrame.new(newPos) * rot * (pivot - pivot.Position))
-			for _, p in ipairs(car:GetDescendants()) do
-				-- ล้อให้ spinWheels() ข้างล่างจัดการเอง (ข้อต่อ Motor6D/Weld หรือ AssemblyAngularVelocity เฉพาะล้อ Hinge จริง)
-				-- ไม่งั้นมาตั้ง velocity ซ้ำตรงนี้จะชนกับสิ่งที่ spinWheels ทำ
-				if p:IsA("BasePart") and not wheelParts[p] then
-					p.AssemblyLinearVelocity = Vector3.zero
-					p.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
+			still() -- ล้อให้ spinWheels() จัดการเอง
 			spinWheels(newFwd, Vector3.yAxis, speed, dt)
 
 			-- ลากคนไปกับรถ (ทับทุกเฟรม กันหลุด/ล้าหลัง)
@@ -1343,29 +1427,79 @@ local function pressPrompt(prompt, done, alive)
 end
 local function reachOf(prompt) return math.clamp(prompt.MaxActivationDistance * 0.6, 3, 8) end
 
-local function spawnCar(alive, replace) -- replace=true คือคันเก่าหาย/ใช้ไม่ได้ เบิกคันใหม่ทับ
+-- ===== จุดเบิก / จุดพาวด์ =====
+local getInCar
+do
+local POUND_FEE = 1000
+local PADS = {
+	spawn = { name = "Spawner", prompt = "VehicleSpawnerPrompt", menu = "Vehicle Spawner", label = "จุดเบิกรถ" },
+	pound = { name = "Impound", prompt = "VehicleImpoundPrompt", menu = "Vehicle Impound", label = "จุดพาวรถ" },
+}
+-- แมพโหลดเฉพาะรอบตัว จุดที่อยู่ไกลจะมองไม่เห็น จึงจำพิกัดทุกจุดที่เคยผ่านไว้
+local padMemo = {
+	Spawner4 = { 7149.5, 635.5, -274.2 }, Spawner6 = { 6449.4, 635.6, -277.4 }, Impound5 = { 6509.1, 635.6, -277.5 },
+}
+pcall(function()
+	for k, v in pairs(HttpService:JSONDecode(readfile("Saimai_Pads.json"))) do
+		if type(v) == "table" and tonumber(v[1]) and tonumber(v[2]) and tonumber(v[3]) then padMemo[k] = v end
+	end
+end)
+local function promptPos(prompt)
+	local at = prompt.Parent
+	if at:IsA("Attachment") then return at.WorldPosition end
+	while at and not at:IsA("BasePart") do at = at.Parent end
+	return at and at.Position
+end
+function UI.notePads()
+	local folder, changed = workspace:FindFirstChild("Vehicle_Spawners"), false
+	for _, m in ipairs(folder and folder:GetChildren() or {}) do
+		for _, pad in pairs(PADS) do
+			if not padMemo[m.Name] and m.Name:match("^" .. pad.name .. "%d*$") then
+				local prompt = m:FindFirstChild(pad.prompt, true)
+				local p = prompt and promptPos(prompt)
+				if p then padMemo[m.Name], changed = { p.X, p.Y, p.Z }, true end
+			end
+		end
+	end
+	if changed then pcall(function() writefile("Saimai_Pads.json", HttpService:JSONEncode(padMemo)) end) end
+end
+-- จุดที่ใกล้ที่สุด: คืน (prompt ถ้าโหลดอยู่, ตำแหน่ง)
+local function nearestPad(pad)
+	local hrp, folder = rootPart(), workspace:FindFirstChild("Vehicle_Spawners")
+	local best, at, dist = nil, nil, math.huge
+	if not hrp then return nil end
+	for _, m in ipairs(folder and folder:GetChildren() or {}) do
+		if m.Name:match("^" .. pad.name .. "%d*$") then
+			local prompt = m:FindFirstChild(pad.prompt, true)
+			local p = prompt and promptPos(prompt)
+			if p and (p - hrp.Position).Magnitude < dist then best, at, dist = prompt, p, (p - hrp.Position).Magnitude end
+		end
+	end
+	for name, v in pairs(padMemo) do
+		local p = Vector3.new(v[1], v[2], v[3])
+		if name:match("^" .. pad.name .. "%d*$") and (p - hrp.Position).Magnitude < dist - 5 then
+			best, at, dist = nil, p, (p - hrp.Position).Magnitude
+		end
+	end
+	return best, at
+end
+
+local function spawnCar(alive, replace, kind) -- replace=true คือคันเก่าหาย/ใช้ไม่ได้, kind="pound" คือไปพาวกลับ
+	local pad = PADS[kind or "spawn"]
 	local old = replace and myCar() or nil
 	local function fresh()
 		local c = myCar()
 		return c ~= nil and c ~= old
 	end
-	if old then pcall(storeVehicle, old) end -- เก็บคันเก่าก่อนถ้าเก็บได้
-	local folder = workspace:FindFirstChild("Vehicle_Spawners")
+	if old and kind ~= "pound" then pcall(storeVehicle, old) end -- เก็บคันเก่าก่อนถ้าเก็บได้ (พาวได้เลยไม่ต้องเก็บ)
 	local remote = RS:FindFirstChild("VehicleGarageAction")
-	local hrp = rootPart()
-	if not (folder and remote and hrp) then return false end
-	local best, bestDist
-	for _, m in ipairs(folder:GetChildren()) do
-		if m.Name:match("^Spawner%d*$") then
-			local prompt = m:FindFirstChild("VehicleSpawnerPrompt", true)
-			if prompt and prompt.Parent:IsA("BasePart") then
-				local d = (prompt.Parent.Position - hrp.Position).Magnitude
-				if not bestDist or d < bestDist then best, bestDist = prompt, d end
-			end
-		end
+	local best, at = nearestPad(pad)
+	if not (remote and at) then setStatus("ไม่เจอ" .. pad.label) return false end
+	if not walkTo(at, pad.label, alive, best and reachOf(best) or 6) then return false end
+	if not best then -- เดินมาจากพิกัดที่จำไว้ รอของจริงโหลด
+		waitFor(function() best = nearestPad(pad) return best ~= nil end, 5, alive)
+		if not best then setStatus("ถึง" .. pad.label .. "แล้วแต่ไม่เจอปุ่ม") return false end
 	end
-	if not best then setStatus("ไม่เจอจุดเบิกรถ") return false end
-	if not walkTo(best.Parent.Position, "จุดเบิกรถ", alive, reachOf(best)) then return false end
 
 	-- ดักคำตอบจากเซิร์ฟเวอร์ (หารหัสเบิกรถ) และจดไว้ใช้ตรวจปัญหา
 	local ticket
@@ -1380,7 +1514,9 @@ local function spawnCar(alive, replace) -- replace=true คือคันเก
 			end
 		end
 	end
+	for _, c in ipairs(UI.listen or {}) do c:Disconnect() end -- รอบก่อนพังกลางทาง ล้างตัวดักที่ค้าง
 	local listen = {}
+	UI.listen = listen
 	for _, r in ipairs(RS:GetDescendants()) do
 		local n = r.Name:lower()
 		if r:IsA("RemoteEvent") and (n:find("vehicle") or n:find("garage") or n:find("spawn")) then
@@ -1394,13 +1530,13 @@ local function spawnCar(alive, replace) -- replace=true คือคันเก
 	-- ปุ่มจริงของเกม: เปิดเมนูเบิกรถ -> SpawnActionBtn
 	local pg = lp:FindFirstChild("PlayerGui")
 	local function spawnButton()
-		local b = guiAt({ "Vehicle Spawner", "Background", "HeroStage", "DetailsArea", "BottomRow", "SpawnActionBtn" })
+		local b = guiAt({ pad.menu, "Background", "HeroStage", "DetailsArea", "BottomRow", "SpawnActionBtn" })
 		return shownGui(b) and b or nil
 	end
 	local function menuOpen() return spawnButton() ~= nil end
 
 	if not fresh() then
-	setStatus("เปิดเมนูเบิกรถ...")
+	setStatus("เปิดเมนู" .. pad.label .. "...")
 	local openBtn
 	waitFor(function() openBtn = guiAt({ "SaimaiGarageTouch", "OpenGarage" }) return shownGui(openBtn) end, 2, alive)
 	if shownGui(openBtn) then pressGui(openBtn, menuOpen, alive, true) end
@@ -1413,7 +1549,7 @@ local function spawnCar(alive, replace) -- replace=true คือคันเก
 	carLocked = false
 	local button = spawnButton()
 	if button then
-		setStatus("กดปุ่มเบิกรถ...")
+		setStatus(kind == "pound" and "กดพาวรถกลับ..." or "กดปุ่มเบิกรถ...")
 		pressGui(button, fresh, alive, true) -- ทัชอย่างเดียว
 		waitFor(fresh, 4, alive)
 	else
@@ -1438,11 +1574,11 @@ local function spawnCar(alive, replace) -- replace=true คือคันเก
 	if not fresh() then
 		-- หน้าต่างเบิกรถบอกว่ารถโดนยึด/อยู่พาวด์ไหม
 		UI.pound = false
-		local menu = pg and pg:FindFirstChild("Vehicle Spawner")
+		local menu = kind ~= "pound" and pg and pg:FindFirstChild(pad.menu)
 		for _, d in ipairs(menu and menu:GetDescendants() or {}) do
 			if (d:IsA("TextLabel") or d:IsA("TextButton")) and shownGui(d) then
 				local t = d.Text:lower()
-				if t:find("พาว", 1, true) or t:find("pound", 1, true) or t:find("ถูกยึด", 1, true) then UI.pound = true end
+				if (t:find("พาว", 1, true) or t:find("impound", 1, true)) or t:find("pound", 1, true) or t:find("ถูกยึด", 1, true) then UI.pound = true end
 			end
 		end
 		local out = table.concat(report, "\n")
@@ -1451,14 +1587,18 @@ local function spawnCar(alive, replace) -- replace=true คือคันเก
 			UI.spawnCopied = true
 			pcall(function() setclipboard(out) end)
 		end
-		setStatus("เบิกรถไม่ติด จะลองใหม่")
+		setStatus(kind == "pound" and "พาวรถไม่ติด จะลองใหม่" or "เบิกรถไม่ติด จะลองใหม่")
+		-- ปิดเมนูที่ค้างอยู่ ไม่ให้บังปุ่มอื่น
+		local close = pg and pg:FindFirstChild(pad.menu)
+		close = close and close:FindFirstChild("EscCloseBtn", true)
+		if close and menuOpen() then pressGui(close, function() return not menuOpen() end, alive) end
 		task.wait(1)
 		return false
 	end
 	waitFor(driverSeated, 2, alive)
 	if not driverSeated() then
 		if seated() then freeBody(); task.wait(0.5) end
-		tapSeat(myCar())
+		if myCar() then tapSeat(myCar()) end -- รถอาจหายไประหว่างรอ
 		waitFor(driverSeated, 2, alive)
 	end
 	return driverSeated()
@@ -1474,9 +1614,26 @@ local function board(car, alive)
 	return ok and result == true
 end
 
+local function inWater(car)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { lp.Character, car }
+	local hit = workspace:Raycast(car:GetPivot().Position + Vector3.new(0, 4, 0), Vector3.new(0, -20, 0), rp)
+	return hit ~= nil and hit.Material == Enum.Material.Water
+end
+
 -- ขึ้นรถให้ได้ พลาดก็ลองใหม่เรื่อย ๆ จนกว่าจะได้นั่ง (หรือกดหยุด)
-local function getInCar(alive)
-	local tries = 0
+-- พาวครั้งละ ฿1,000 จำกัด 6 ครั้งต่อชั่วโมง กันเงินไหลถ้าเกมบัค
+local poundTimes = {}
+local function canPound()
+	for i = #poundTimes, 1, -1 do
+		if os.clock() - poundTimes[i] > 3600 then table.remove(poundTimes, i) end
+	end
+	UI.poor = UI.bank ~= nil and UI.bank < POUND_FEE
+	return #poundTimes < 6 and not UI.poor
+end
+function getInCar(alive)
+	local tries, spawnFails = 0, 0
 	while alive() and healthy() do
 		if driverSeated() then return true end
 		if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ
@@ -1485,10 +1642,18 @@ local function getInCar(alive)
 		local lost = false -- รถกระเด็นไปไกล ตกแมพ หรือตกน้ำ
 		if car and hrp then
 			local at = car:GetPivot().Position
-			lost = car == UI.ghost or flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.Position.Y) >= 60 or wet(at)
+			lost = car == UI.ghost or flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.Position.Y) >= 60 or inWater(car)
 		end
 		if car and hrp and not lost and tries % 4 < 3 then
 			ok = board(car, alive) -- รถยังอยู่ ใช้คันเดิม
+		elseif (UI.pound or spawnFails >= (car and 1 or 2)) and canPound() then
+			-- จุดเบิกไม่มีรถให้ = รถอยู่พาวด์ (คันที่ค้างอยู่ไกล ๆ ก็พาวกลับได้ถ้าไม่มีคนนั่ง)
+			setStatus("เบิกไม่ได้ ไปพาวรถ...")
+			local ran, result = pcall(spawnCar, alive, true, "pound")
+			ok = ran and result
+			if myCar() and myCar() ~= car then poundTimes[#poundTimes + 1] = os.clock() end
+			if not ran then warn("[Saimai] พาวรถพลาด: " .. tostring(result)) end
+			spawnFails, UI.pound = 0, false -- ไม่ติดก็กลับไปลองจุดเบิกสลับกัน
 		elseif car and lost and tries % 2 == 1 and math.abs(car:GetPivot().Position.Y - hrp.Position.Y) < 60 then
 			setStatus("เบิกใหม่ไม่ได้ เดินไปหารถ...")
 			walkTo(car:GetPivot().Position, "รถ", alive, 8)
@@ -1497,18 +1662,17 @@ local function getInCar(alive)
 			if car then setStatus(lost and "รถหาย เบิกคันใหม่..." or "ขึ้นคันเดิมไม่ได้ เบิกใหม่...") end
 			local ran, result = pcall(spawnCar, alive, car ~= nil)
 			ok = ran and result
+			if not ok then spawnFails += 1 end
 			if not ran then warn("[Saimai] เบิกรถพลาด: " .. tostring(result)) end
 		end
 		if ok or driverSeated() then
-			UI.spawnCopied = false
+			UI.spawnCopied, UI.pound, UI.poor = false, false, false
 			return true
 		end
 		tries += 1
 		local wait = math.min(2 * tries, 15)
-		if UI.pound and not myCar() then
-			setStatus(("รถอยู่พาวด์ ต้องไปพาวด์ก่อน (เช็กใหม่ใน %d วิ)"):format(wait))
-		elseif tries >= 5 and not myCar() then
-			setStatus(("เบิกรถไม่ได้ %d ครั้ง ถ้าไม่มีรถในรายการ ต้องไปพาวด์"):format(tries))
+		if UI.poor and not myCar() then
+			setStatus(("เงินไม่พอพาวรถ (มี %d ต้องใช้ %d)"):format(UI.bank or 0, POUND_FEE))
 		else
 			setStatus(("ขึ้นรถไม่สำเร็จ ลองครั้งที่ %d"):format(tries + 1))
 		end
@@ -1519,6 +1683,8 @@ local function getInCar(alive)
 		task.wait(wait)
 	end
 	return false
+end
+
 end
 
 -- นั่งคนขับแล้วต้องไม่โดนดีดออกก่อนค่อยขับ
@@ -1559,6 +1725,10 @@ end
 
 local function findVending()
 	local hrp = rootPart()
+	local known = UI.vend -- จำตู้เดิมไว้ ไม่ต้องไล่หาทั้งแมพทุกครั้ง
+	if known and hrp and known.prompt:IsDescendantOf(workspace) and (known.pos - hrp.Position).Magnitude < 60 then
+		return known.prompt, known.pos, (known.pos - hrp.Position).Magnitude
+	end
 	local prompt, part, best = nil, nil, math.huge
 	for _, d in ipairs(workspace:GetDescendants()) do
 		if d:IsA("ProximityPrompt") and d.Name == "VendingPrompt" then
@@ -1569,6 +1739,7 @@ local function findVending()
 			end
 		end
 	end
+	if prompt and best < 60 then UI.vend = { prompt = prompt, pos = part } end
 	return prompt, part, best
 end
 
@@ -1618,10 +1789,10 @@ local function goVend(alive)
 	local hum, hrp = humanoid(), rootPart()
 	if hum and hrp and flat(hrp.Position, VEND_POS) < 90 then
 			setStatus("เดินไปตู้กด...")
-			local move, oldSpeed = Vector3.zero, hum.WalkSpeed
+			STATS.ensureRun()
+			local move, beat = Vector3.zero, os.clock()
 			RunService:BindToRenderStep("SaimaiWalk", Enum.RenderPriority.Input.Value + 1, function()
-				hum.WalkSpeed = CFG.walkSpeed
-				hum:Move(move, false)
+				hum:Move(os.clock() - beat < 0.7 and move or Vector3.zero, false)
 			end)
 			local began, best, bestAt = os.clock(), math.huge, os.clock()
 			while alive() and hrp.Parent and os.clock() - began < 12 and not inRange() do
@@ -1629,12 +1800,12 @@ local function goVend(alive)
 				if off.Magnitude < 1.5 then break end
 				if off.Magnitude < best - 0.5 then best, bestAt = off.Magnitude, os.clock() end
 				if os.clock() - bestAt > 0.8 then break end -- ติด ปล่อยให้ตัวหาทางจัดการ
-				move = off.Unit
+				move, beat = off.Unit, os.clock()
+				task.spawn(STATS.ensureRun)
 				task.wait()
 			end
 			RunService:UnbindFromRenderStep("SaimaiWalk")
 			hum:Move(Vector3.zero, false)
-			hum.WalkSpeed = oldSpeed
 			if inRange() or flat(hrp.Position, VEND_POS) < 3 then return true end
 	end
 	return walkTo(VEND_POS, "ตู้กด", alive, 3)
@@ -1645,7 +1816,16 @@ do -- จำรหัสร้านทุกครั้งที่ตู้�
 	if opened then
 		UI.shopConn = opened.OnClientEvent:Connect(function(data)
 			if type(data) == "table" and data.receipt then
-				UI.receipt, UI.bank = data.receipt, tonumber(data.bank)
+				UI.receipt, UI.bank, UI.bankAt = data.receipt, tonumber(data.bank), os.clock()
+			end
+		end)
+	end
+	local bankEvent = remoteAt("PhoneRemotes", "BankEvent") -- ยอดเงินสดจากเซิร์ฟเวอร์
+	if bankEvent then
+		UI.bankConn = bankEvent.OnClientEvent:Connect(function(data)
+			local view = type(data) == "table" and data.view
+			if type(view) == "table" and tonumber(view.bank) and not view.loading then
+				UI.bank, UI.bankAt = tonumber(view.bank), os.clock()
 			end
 		end)
 	end
@@ -1717,6 +1897,7 @@ local function buySupplies(alive)
 		return items
 	end
 	local problem = "ไม่รู้สาเหตุ"
+	UI.problem = nil
 	UI.batch = nil -- เริ่มรอบซื้อใหม่ด้วยจำนวนปกติ
 	for try = 1, 14 do
 		if #need() == 0 then closeShop(alive) return true end
@@ -1758,13 +1939,13 @@ local function buySupplies(alive)
 				break
 			end
 			setStatus("ซื้อด้วยรีโมต...")
-			local had = bag("Balt") + bag("Water")
-			local ok, res = pcall(function() return request:InvokeServer("buy", can, "bank", UI.receipt) end)
+			local had, asked = bag("Balt") + bag("Water"), os.clock()
+			local ok, res = ask(request, 8, "buy", can, "bank", UI.receipt)
 			if ok and type(res) == "table" and res.ok then
 				setStatus(tostring(res.msg))
 				waitFor(function() return bag("Balt") + bag("Water") > had end, 3, alive)
 				if priming then UI.primed = UI.receipt end
-				if UI.bank then
+				if UI.bank and (UI.bankAt or 0) < asked then -- เซิร์ฟเวอร์ยังไม่ส่งยอดใหม่ หักเอง
 					for _, it in ipairs(can) do UI.bank -= it.qty * PRICE[it.id] end
 				end
 				if #need() == 0 then closeShop(alive) return true end
@@ -1795,19 +1976,16 @@ local function sellAll()
 	local r = RS:FindFirstChild("SaimaiFarmSell")
 	local hrp = rootPart()
 	local before, away = fishCount(), hrp and math.floor(flat(hrp.Position, SELL_POS)) or -1
-	local opened, res
-	local ok, err = pcall(function()
-		opened = r:InvokeServer("open")
-		task.wait(0.5) -- ให้เซิร์ฟเวอร์เปิดร้านก่อนค่อยสั่งขาย
-		res = r:InvokeServer("sellAll", "fish", nil, nil)
-		-- เกมให้ยืนยันอีกที: ครั้งแรกได้ใบเสนอราคา ต้องส่งรหัสกลับไปถึงจะขายจริง
-		for _ = 1, 3 do
-			local quote = type(res) == "table" and not res.ok and res.quote
-			if not (quote and quote.token) then break end
-			task.wait(0.6)
-			res = r:InvokeServer("sellAll", "fish", nil, quote.token)
-		end
-	end)
+	local _, opened = ask(r, 6, "open")
+	task.wait(0.5) -- ให้เซิร์ฟเวอร์เปิดร้านก่อนค่อยสั่งขาย
+	local ok, res = ask(r, 6, "sellAll", "fish", nil, nil)
+	-- เกมให้ยืนยันอีกที: ครั้งแรกได้ใบเสนอราคา ต้องส่งรหัสกลับไปถึงจะขายจริง
+	for _ = 1, 3 do
+		local quote = ok and type(res) == "table" and not res.ok and res.quote
+		if not (quote and quote.token) then break end
+		task.wait(0.6)
+		ok, res = ask(r, 6, "sellAll", "fish", nil, quote.token)
+	end
 	local function msg(v) return type(v) == "table" and tostring(v.msg) or tostring(v) end
 	local done = ok and type(res) == "table" and res.ok == true
 	if not done and before > 0 then
@@ -1824,7 +2002,7 @@ local function sellAll()
 		UI.sellWhy = msg(res)
 	else
 		UI.sellWhy = ("ขายไม่ได้ (ห่าง %d ปลา %d) เปิดร้าน: %s | ขาย: %s"):format(away, before,
-			msg(opened), ok and msg(res) or tostring(err))
+			msg(opened), msg(res))
 	end
 	pcall(function() writefile("Saimai_Sell.txt", UI.sellWhy) end)
 	setStatus(UI.sellWhy)
@@ -1833,14 +2011,14 @@ end
 
 -- กินเมื่อความหิวต่ำกว่าที่ตั้ง กินต่อจนเต็ม 100
 local function eatLoop(alive)
-	local use = remoteAt("RainbowRemotes", "UseSkinItem")
 	local filling = false
-	while use and alive() do
+	while alive() do
+		local use = remoteAt("RainbowRemotes", "UseSkinItem")
 		if hunger() < CFG.eatAt then filling = true end
 		if hunger() >= 99.5 then filling = false end
 		local item = bag("Water") > 0 and "Water" or (bag("Food") > 0 and "Food" or nil)
-		if filling and item and healthy() then
-			local ok, res = pcall(function() return use:InvokeServer(item) end)
+		if use and filling and item and healthy() and dataReady() then
+			local ok, res = ask(use, 6, item)
 			task.wait((ok and type(res) == "table" and res.ok) and 10.2 or 2)
 		else
 			task.wait(1)
@@ -1873,6 +2051,8 @@ local function goToSpot(alive)
 		if car and seated() then storeVehicle(car) end
 		if seated() then return false end
 		carLocked = false
+		hrp = rootPart()
+		if not hrp then return false end
 	end
 	if not seated() and flat(hrp.Position, STAND_POS) < 25 then
 		if hop(STAND_POS, alive) and atSpot(1.5) then return true end
@@ -1896,14 +2076,28 @@ local function fishSession(alive)
 	end
 	Fish.alive = os.clock()
 	Fish.start()
+	local lastBag, bagAt = fishCount() * 1000 + bag("Balt"), os.clock()
 	while alive() and healthy() and bag("Balt") > 0 and fishCount() < 120 do
 		if os.clock() - Fish.alive > 10 then
-			setStatus("ไม่ตกปลาเกิน 10 วิ รีเซ็ตจุด")
+			Fish.dry = (Fish.dry or 0) + 1
+			setStatus(("ไม่ตกปลาเกิน 10 วิ รีเซ็ตจุด (%d)"):format(Fish.dry))
+			if Fish.dry % 3 == 0 then -- จุดนี้ตกไม่ขึ้น 3 รอบติด ย้ายไปข้าง ๆ
+				nextSpot()
+				applyNear()
+			end
 			Fish.reelIn()
 			Fish.stop()
 			if hold and hold.Parent then hold.Anchored = false end
 			resetToSpot(alive)
 			return
+		end
+		-- ปลาชนิดที่ตกได้เต็มแล้ว: ปลาไม่เพิ่ม เหยื่อไม่ลด จะตกวนฟรีไม่จบ -> ไปขาย
+		local now = fishCount() * 1000 + bag("Balt")
+		if now ~= lastBag then lastBag, bagAt = now, os.clock() end
+		if os.clock() - bagAt > 150 and fishCount() > 0 then
+			UI.full = true
+			Fish.reelIn()
+			break
 		end
 		if hold and not hold.Anchored then hold.Anchored = true end
 		if not atSpot(1.5) then
@@ -1949,9 +2143,12 @@ local function sellTrip(alive, sell) -- sell=false คือไปซื้อ�
 			if not sellAll() then
 				setStatus(UI.sellWhy)
 				task.wait(5) -- ค้างข้อความไว้ให้อ่าน/แคปได้
+				-- กระเป๋าเต็มแล้วยังขายไม่ได้: อยู่ลองต่อที่ร้าน ไม่ขับกลับไปมาเปล่า ๆ
+				if fishCount() >= 120 or UI.full then return false, "ขายไม่ผ่าน" end
 			end
 		end
 	end
+	if sell then UI.full = false end
 	STATS.step = "ซื้อของ"
 	if not buySupplies(alive) then return false, "ซื้อไม่ได้: " .. tostring(UI.problem) end
 	STATS.trips += 1
@@ -1965,24 +2162,31 @@ local function sellTrip(alive, sell) -- sell=false คือไปซื้อ�
 end
 
 function Farm.start()
-	if Farm.on then return end
-	Farm.on = true
+	if Farm.on or Guard.dead then return end
+	Farm.on, Guard.restarting = true, false
+	Guard.touch()
 	Farm.run += 1
 	local my = Farm.run
 	local function alive() return Farm.on and Farm.run == my end
 	task.spawn(eatLoop, alive)
-	task.spawn(function()
+	Farm.thread = task.spawn(function()
 		local fails = 0
-		local fished = false -- เริ่มตกในรอบนี้แล้วหรือยัง ตกแล้วจะไม่เช็กปลาค้างอีก
+		local fished = UI.resume and UI.fished or false -- เริ่มตกในรอบนี้แล้วหรือยัง ตกแล้วจะไม่เช็กปลาค้างอีก
+		UI.resume = false
 		while alive() do
+			UI.fished = fished
 			UI.error = nil
 			local ok, err = pcall(function()
 				if not healthy() then
 					Fish.stop()
-					setStatus("รอตัวละครเกิดใหม่...")
+					setStatus(Guard.deadText or "รอตัวละครเกิดใหม่...")
 					task.wait(2)
-				elseif fishCount() >= 120 then
-					STATS.step = "ปลาครบ " .. fishCount() .. " ตัว ไปขาย"
+				elseif not dataReady() then
+					setStatus("รอข้อมูลกระเป๋าโหลด...")
+					Guard.touch()
+					task.wait(1)
+				elseif fishCount() >= 120 or (UI.full and fishCount() > 0) then
+					STATS.step = UI.full and "ปลาเต็มชนิด ไปขาย" or "ปลาครบ " .. fishCount() .. " ตัว ไปขาย"
 					setStatus(STATS.step)
 					local done, why = sellTrip(alive, true)
 					if not done then error(why, 0) end
@@ -1995,12 +2199,18 @@ function Farm.start()
 					if not done then error(why, 0) end
 					fished = true -- ขายรอบนี้แล้ว ถ้าขายไม่ผ่านก็ไม่วนซ้ำ ไปฟามต่อ
 					fails = 0
+				elseif hunger() < 20 and bag("Water") + bag("Food") == 0 and os.clock() - (UI.foodAt or -999) > 600 then
+					-- หิวใกล้หมดและไม่มีของกิน ไปซื้อก่อนตาย (ลองห่างกัน 10 นาที กันวน)
+					UI.foodAt = os.clock()
+					STATS.step = "ของกินหมด ไปซื้อ"
+					local done, why = sellTrip(alive, false)
+					if not done then error(why, 0) end
 				elseif bag("Balt") > 0 then
 					applyNear()
 					STATS.step = atSpot(1.5) and "ตกปลา" or "ไปจุดตกปลา"
 					if atSpot(1.5) then
 						fails = 0
-						fished = true
+						fished, UI.fished = true, true
 						fishSession(alive)
 					elseif not goToSpot(alive) then
 						error("ไปจุดตกปลาไม่ได้", 0)
@@ -2216,7 +2426,6 @@ local function slider(title, key, lo, hi, step, suffix)
 	show()
 end
 slider("🚗 ความเร็วรถ", "carSpeed", 100, 300, 10)
-slider("🏃 ความเร็ววิ่ง", "walkSpeed", 16, 28, 1)
 slider("🍚 กินเมื่อต่ำกว่า", "eatAt", 10, 100, 5, "%")
 
 local note = card(farmPage, 46)
@@ -2231,12 +2440,6 @@ for _, it in ipairs({ { "⬆ จุดตก: ขยับเข้าใกล�
 		applyNear()
 		setStatus("ระยะเข้าหาน้ำ: " .. CFG.near)
 	end)
-end
-for _, d in ipairs(DEST) do
-	local rb = setRow("")
-	recordBtns[d.key] = rb
-	refreshRecordBtn(d.key)
-	rb.Activated:Connect(function() Farm.stop(); toggleRecording(d.key) end)
 end
 setRow("💵 เทสขายตรงนี้").Activated:Connect(function()
 	sellAll()
@@ -2262,49 +2465,193 @@ local function refreshBig()
 	TweenService:Create(big, TweenInfo.new(0.2), { BackgroundColor3 = Farm.on and C.red or C.teal }):Play()
 end
 big.Activated:Connect(function()
-	if Farm.on then
+	if Farm.on or Guard.restarting then
+		Guard.restarting, CFG.auto = false, false
 		stopAll("หยุด AUTO FARM แล้ว")
+		saveCfg()
 	else
-		if recording then stopRecording(true) end
 		if UI.teachConn then UI.teach(); teachBtn.Text = "👆 จำจุดกด (กดเอง 1 รอบ)" end
+		CFG.auto = true -- จำว่าเปิดอยู่ หลุดแล้วกลับมาจะฟาร์มต่อเอง
+		saveCfg()
 		Farm.start()
 	end
 	refreshBig()
 end)
 
 local GREEN, RED = Color3.fromRGB(74, 222, 128), C.red
-local seenText, seenAt = "", os.clock()
+local seenText = ""
+local function running() return Farm.on or Guard.restarting end
+
+-- โหลดสคริปต์กลับมาเองหลังย้ายเซิร์ฟ
+local SOURCE = "Saimai_Main.lua"
+local queue = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+local function canReload()
+	local ok, has = pcall(function() return isfile(SOURCE) end)
+	return queue ~= nil and ok and has == true
+end
+-- เข้าเซิร์ฟใหม่ จำกัด 5 ครั้งต่อชั่วโมง กันเข้าออกไม่หยุด
+local function rejoin(why)
+	if Guard.rejoining then return false end
+	local times = {}
+	pcall(function()
+		for _, t in ipairs(HttpService:JSONDecode(readfile("Saimai_Rejoin.json"))) do
+			if os.time() - t < 3600 then times[#times + 1] = t end
+		end
+	end)
+	if #times >= 5 then
+		setStatus("เข้าเกมใหม่ครบ 5 ครั้งใน 1 ชม.แล้ว พักก่อน")
+		return false
+	end
+	Guard.rejoining = true
+	times[#times + 1] = os.time()
+	pcall(function() writefile("Saimai_Rejoin.json", HttpService:JSONEncode(times)) end)
+	CFG.auto = true -- เข้ามาแล้วให้ฟาร์มต่อเอง
+	saveCfg()
+	setStatus("เข้าเกมใหม่: " .. why)
+	if UI.alert then task.spawn(pcall, UI.alert, "🔄 เข้าเกมใหม่: " .. why) end
+	task.spawn(function()
+		task.wait(3)
+		if canReload() and not Guard.queued then
+			Guard.queued = true
+			pcall(queue, 'loadstring(readfile("' .. SOURCE .. '"))()')
+		end
+		pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
+		task.wait(45) -- ยังอยู่ที่เดิมแปลว่าไม่สำเร็จ ให้ลองใหม่ได้
+		Guard.rejoining = false
+	end)
+	return true
+end
+
+-- กู้ระบบ: หยุดทุกอย่าง ล้างสถานะ เริ่มใหม่ ยิ่งค้างซ้ำยิ่งล้างลึกขึ้น
+local function recover(why)
+	if Guard.restarting or Guard.dead then return end
+	Guard.strikes += 1
+	local hrp, car = rootPart(), myCar()
+	local note = ("ค้างที่: %s | %s | ขั้น: %s | นั่ง: %s คนขับ: %s | ห่างจุดตก: %d | ห่างรถ: %d | ปลา %d เหยื่อ %d | กู้ครั้งที่ %d"):format(
+		why, seenText, tostring(STATS.step), tostring(seated()), tostring(driverSeated()),
+		hrp and flat(hrp.Position, STAND_POS) or -1,
+		(hrp and car) and flat(hrp.Position, car:GetPivot().Position) or -1, fishCount(), bag("Balt"), Guard.strikes)
+	pcall(function() writefile("Saimai_Stuck.txt", note) end)
+	pcall(function() setclipboard(note) end)
+	UI.resume = true -- เริ่มต่อจากเดิม ไม่นับเป็นรอบใหม่
+	stopAll("ค้าง เริ่มใหม่ครั้งที่ " .. Guard.strikes)
+	Guard.restarting = true
+	pcall(function() RunService:UnbindFromRenderStep("SaimaiWalk") end)
+	if hrp then hrp.Anchored = false end
+	if UI.hide then UI.hide(false) end
+	UI.receipt, UI.vend = nil, nil
+	if Guard.strikes >= 2 then task.spawn(pcall, freeBody) end -- ค้างซ้ำ ลุกจากเบาะ
+	if Guard.strikes >= 3 then UI.ghost = car; pcall(nextSpot) end -- ยังค้าง เลิกเชื่อรถคันนี้และจุดนี้
+	task.delay(Guard.strikes > 3 and 5 or 1.5, function()
+		if Guard.restarting then Farm.start() end -- ระหว่างรอถ้ากดหยุด จะไม่เปิดเอง
+	end)
+end
+
+-- ความคืบหน้าจริง = ของในกระเป๋าหรือเงินเปลี่ยน (เดินไปมาเฉย ๆ ไม่นับ)
+local function progressMark()
+	return fishCount() .. ":" .. bag("Balt") .. ":" .. bag("Water") .. ":" .. STATS.earned .. ":" .. STATS.trips
+end
+local lastMark, markAt, lastPos = "", os.clock(), nil
+local function guardStep()
+	local now = os.clock()
+	local mark = progressMark()
+	if mark ~= lastMark or not running() then
+		lastMark, markAt = mark, now
+		Guard.strikes = 0
+	end
+	if statusLabel.Text ~= seenText or not Farm.on then
+		seenText = statusLabel.Text
+		Guard.touch()
+	end
+	-- ตัวยังขยับอยู่ หรือกำลังตกปลาอยู่ ไม่นับว่าค้าง
+	local hrp = rootPart()
+	if hrp and (not lastPos or (hrp.Position - lastPos).Magnitude > 4) then
+		lastPos = hrp.Position
+		Guard.touch()
+	end
+	if atSpot(2) and now - (Fish.alive or 0) < 20 then Guard.touch() end
+	if not Farm.on then return end
+	if Farm.thread and coroutine.status(Farm.thread) == "dead" then return recover("ลูปฟาร์มหยุดเอง") end
+	if healthy() and not UI.error and now - Guard.at > 20 then return recover("ไม่ขยับ 20 วิ") end
+	-- ขยับอยู่แต่ไม่ได้อะไรเลยนาน ๆ
+	local blocked = (UI.poor and not myCar()) or UI.problem == "เงินในธนาคารไม่พอ" -- เข้าเกมใหม่ก็ไม่ช่วย
+	local idle = now - markAt
+	if idle > 360 and now - (Guard.deepAt or -999) > 360 then
+		Guard.deepAt = now
+		Guard.strikes = math.max(Guard.strikes, 2)
+		return recover("6 นาทีไม่มีอะไรคืบหน้า")
+	end
+	if idle > 720 and not blocked and canReload() and now - (Guard.rejoinAt or -999) > 720 then
+		Guard.rejoinAt = now
+		rejoin("12 นาทีไม่มีอะไรคืบหน้า")
+	end
+end
+
+-- หลุดจากเซิร์ฟ: เข้าใหม่เฉพาะเน็ตหลุด/เซิร์ฟปิด ถ้าโดนเกมเตะหรือไอดีซ้อน จะหยุดและแจ้ง
+local RETRY = { [266] = true, [271] = true, [274] = true, [275] = true, [277] = true, [278] = true, [279] = true, [288] = true,
+	[769] = true, [770] = true, [771] = true, [772] = true }
+local function checkDisconnect()
+	local text = ""
+	pcall(function()
+		local overlay = game:GetService("CoreGui").RobloxPromptGui.promptOverlay
+		local prompt = overlay:FindFirstChild("ErrorPrompt")
+		for _, d in ipairs(prompt and prompt.Visible and prompt:GetDescendants() or {}) do
+			if d:IsA("TextLabel") then text = text .. d.Text .. " " end
+		end
+	end)
+	if text == "" then return end
+	local code = tonumber(text:match("(%d%d%d)%s*%)"))
+	if code and RETRY[code] then
+		if CFG.auto then rejoin("หลุดจากเซิร์ฟ (" .. code .. ")") end
+	elseif not Guard.kicked then
+		Guard.kicked = true
+		CFG.auto = false
+		saveCfg()
+		stopAll("โดนออกจากเกม ไม่เข้าใหม่เอง: " .. text:sub(1, 120))
+		if UI.alert then task.spawn(pcall, UI.alert, "⛔ โดนออกจากเกม: " .. text:sub(1, 200)) end
+	end
+end
+
 local function refreshState()
-	if statusLabel.Text ~= seenText or not Farm.on then seenText, seenAt = statusLabel.Text, os.clock() end
 	local label, color = "หยุดอยู่", C.dim
-	if Farm.on then
+	local quiet = os.clock() - Guard.at
+	if Guard.restarting then
+		label, color = "ค้าง กำลังเริ่มใหม่", RED
+	elseif Farm.on then
 		if not healthy() then
 			label, color = "ตาย / รอเกิดใหม่", RED
 		elseif UI.error then
 			label, color = "บัค: " .. UI.error, RED
-		elseif os.clock() - seenAt > 60 then
-			label, color = ("ค้าง %d วิ"):format(os.clock() - seenAt), RED
+		elseif quiet > 8 then
+			label, color = ("ค้าง %d วิ: %s"):format(quiet, seenText), RED
 		else
 			label, color = "กำลังฟาร์ม: " .. (STATS.step or "เริ่มต้น"), GREEN
 		end
 	end
 	stateLabel.Text, stateLabel.TextColor3 = "● " .. label, color
 	local ring = bubble:FindFirstChildOfClass("UIStroke")
-	if ring then ring.Color, ring.Thickness = color, Farm.on and 3 or 1 end
+	if ring then ring.Color, ring.Thickness = color, running() and 3 or 1 end
 end
 local began, elapsed = nil, 0
 task.spawn(function()
+	local tick = 0
 	while gui.Parent do
-		if Farm.on then
+		if running() then
 			began = began or os.clock()
 			elapsed = os.clock() - began
 		else
 			began = nil
 		end
-		refreshState()
-		statLabel.Text = ((Farm.on and STATS.step and ("▶ " .. STATS.step .. "  ·  ปลาในกระเป๋า " .. fishCount() .. "\n") or "") .. "🐟 ได้ %d  หลุด %d   🔁 ขาย %d รอบ\n💰 %d บาท   ⏱ %02d:%02d\nเหยื่อ %d   💧 %d   🍚 %d%%"):format(
+		-- แยก pcall: ส่วนไหนพังส่วนอื่นยังทำงานต่อ
+		local okGuard, guardErr = pcall(guardStep)
+		if not okGuard then warn("[Saimai] ตัวเฝ้าพลาด: " .. tostring(guardErr)) end
+		pcall(refreshState)
+		tick += 1
+		if tick % 10 == 0 then pcall(checkDisconnect) end
+		if tick % 20 == 0 then pcall(UI.notePads) end
+		pcall(function() statLabel.Text = ((Farm.on and STATS.step and ("▶ " .. STATS.step .. "  ·  ปลาในกระเป๋า " .. fishCount() .. "\n") or "") .. "🐟 ได้ %d  หลุด %d   🔁 ขาย %d รอบ\n💰 %d บาท   ⏱ %02d:%02d\nเหยื่อ %d   💧 %d   🍚 %d%%"):format(
 			Fish.got, Fish.lost, STATS.trips, STATS.earned, elapsed // 3600, elapsed % 3600 // 60,
-			bag("Balt"), bag("Water"), hunger())
+			bag("Balt"), bag("Water"), hunger()) end)
 
 		task.wait(0.5)
 	end
@@ -2430,7 +2777,7 @@ end)
 		call("POST", webUrl .. "/push?k=" .. WEB_KEY, {
 			id = tostring(lp.UserId), name = lp.Name,
 			status = (stateLabel.Text:gsub("^● ", ""):gsub("^กำลังฟาร์ม: ", "")),
-			bad = Farm.on and stateLabel.TextColor3 == C.red or false,
+			bad = running() and stateLabel.TextColor3 == C.red or false,
 			total = total.money, caught = total.fish,
 			fish = fishCount(), bait = bag("Balt"), water = bag("Water"),
 			seconds = math.floor(elapsed), bank = UI.bank or -1, afk = afkOk and os.time() - afkAt < 600,
@@ -2466,7 +2813,7 @@ end)
 			local id = row:match("^`(%d+)`")
 			if id then rows[id] = row end
 		end
-		local icon = not Farm.on and "⚪" or stateLabel.TextColor3 == C.red and "🔴" or "🟢"
+		local icon = not running() and "⚪" or stateLabel.TextColor3 == C.red and "🔴" or "🟢"
 		local state = stateLabel.Text:gsub("^● ", ""):gsub("^กำลังฟาร์ม: ", ""):gsub("[\r\n]", " ")
 		if (utf8.len(state) or 0) > 40 then state = state:sub(1, utf8.offset(state, 41) - 1) .. "…" end
 		local perHour = (Farm.on and elapsed >= 300) and math.floor(STATS.earned * 3600 / elapsed) or 0
@@ -2526,26 +2873,7 @@ end)
 
 	setRow("📊 สร้างกระดานใหม่ (ถ้าเผลอลบ)").Activated:Connect(createBoard)
 
-	task.spawn(function() -- เฝ้าระบบ: ไม่มีอะไรคืบหน้า 3 นาที ให้ล้างสถานะแล้วเริ่มฟาร์มใหม่
-		local mark, since, lastAt = "", os.clock(), Vector3.zero
-		while gui.Parent do
-			task.wait(5)
-			local hrp = rootPart()
-			local now = ("%d %d %d %s"):format(Fish.got, Fish.lost, STATS.trips, tostring(STATS.step))
-			if not (Farm.on and hrp) or now ~= mark or (hrp.Position - lastAt).Magnitude > 8 then
-				mark, since, lastAt = now, os.clock(), hrp and hrp.Position or lastAt
-			elseif os.clock() - since > 180 then
-				setStatus("ระบบค้าง เริ่มฟาร์มใหม่")
-				stopAll() -- หยุดฟาร์ม เบ็ด และรถให้หมดก่อน
-				task.wait(3)
-				noclip(false)
-				RunService:UnbindFromRenderStep("SaimaiWalk")
-				hrp.Anchored = false
-				Farm.start()
-				since = os.clock()
-			end
-		end
-	end)
+	UI.alert = send
 
 	task.spawn(function() -- ส่งทันทีที่สถานะเปลี่ยน และอย่างน้อยทุก 15 วิ
 		local lastPush, lastText = -15, ""
@@ -2565,7 +2893,7 @@ end)
 		local nextBoard, lastBoard, wasRed, warned = 0, -15, false, false
 		while gui.Parent do
 			local now = os.clock()
-			local red = Farm.on and stateLabel.TextColor3 == C.red
+			local red = running() and stateLabel.TextColor3 == C.red
 			if share and (now >= nextBoard or (red ~= wasRed and now - lastBoard >= 15)) then
 				wasRed, lastBoard, nextBoard = red, now, now + 55 + math.random() * 10
 				local sentOk, updated = pcall(updateBoard)
@@ -2576,12 +2904,12 @@ end)
 					setStatus("อัปเดตกระดาน Discord ไม่ได้ (" .. lastCode .. ")")
 				end
 			end
-			if Farm.on ~= wasOn then
-				wasOn, lastReport = Farm.on, now
+			if running() ~= wasOn then
+				wasOn, lastReport = running(), now
 				task.wait(1)
-				pcall(send, Farm.on and "เริ่มฟาร์ม" or "หยุดฟาร์ม")
+				pcall(send, wasOn and "เริ่มฟาร์ม" or "หยุดฟาร์ม")
 				nextBoard = 0
-			elseif Farm.on then
+			elseif running() then
 				if stateLabel.TextColor3 == C.red and now - lastAlert >= 300 then
 					lastAlert = now
 					pcall(send, "⚠️ มีปัญหา")
@@ -2595,13 +2923,62 @@ end)
 	end)
 end)()
 
+-- ตาย: รอครบเวลา (3 นาที) แล้วกด E เกิดเอง ถ้ากดหลายรอบไม่ติดค่อยแตะ BACK HOSPITAL (จาก DeathSpy)
+do
+	local function press(tries)
+		local input = game:GetService("VirtualInputManager")
+		if tries > 4 and tries % 2 == 0 then
+			local ui = lp.PlayerGui:FindFirstChild("SaimaiDeathUI")
+			for _, o in ipairs(ui and ui:GetDescendants() or {}) do
+				if o:IsA("TextLabel") and o.Text == "BACK HOSPITAL" then
+					local at = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+					input:SendTouchEvent(9, 0, at.X, at.Y)
+					task.wait(0.08)
+					input:SendTouchEvent(9, 2, at.X, at.Y)
+					return
+				end
+			end
+		end
+		input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+		task.wait(0.15)
+		input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+	end
+	task.spawn(function()
+		local since, tries, nextTry = nil, 0, 0
+		while not Guard.dead do
+			if lp:GetAttribute("SaimaiDead") == true then
+				since = since or os.clock()
+				local left = 182 - (os.clock() - since)
+				pcall(function()
+					local r = tonumber(lp:GetAttribute("SaimaiDeathDeadline")) - workspace:GetServerTimeNow()
+					if r > -600 and r < 600 then left = r + 2 end
+				end)
+				if left > 0 then
+					Guard.deadText = ("ตายอยู่ อีก %d วิจะกดเกิด"):format(math.ceil(left))
+				elseif (Farm.on or Guard.restarting or CFG.auto) and os.clock() >= nextTry then
+					tries, nextTry = tries + 1, os.clock() + 5
+					Guard.deadText = "กดเกิดใหม่ ครั้งที่ " .. tries
+					pcall(press, tries)
+				end
+				setStatus(Guard.deadText or "ตายอยู่")
+			else
+				since, tries, nextTry, Guard.deadText = nil, 0, 0, nil
+			end
+			task.wait(1)
+		end
+	end)
+end
+
 local function shutdown()
+	Guard.dead, Guard.restarting = true, false
 	stopAll()
 	Fish.destroy()
 	idleConn:Disconnect()
 	noclip(false)
 	if UI.teachConn then UI.teachConn:Disconnect() end
 	if UI.shopConn then UI.shopConn:Disconnect() end
+	if UI.bankConn then UI.bankConn:Disconnect() end
+	for _, c in ipairs(UI.listen or {}) do c:Disconnect() end
 	RunService:UnbindFromRenderStep("SaimaiWalk")
 	for _, c in ipairs(conns) do c:Disconnect() end
 	gui:Destroy()
@@ -2617,4 +2994,30 @@ function UI.covers(at)
 	return false
 end
 env.SaimaiStop = shutdown
-closeBtn.Activated:Connect(shutdown)
+closeBtn.Activated:Connect(function()
+	CFG.auto = false
+	saveCfg()
+	shutdown()
+end)
+
+-- ก่อนหน้านี้เปิดฟาร์มค้างไว้ (หลุด/เข้าเกมใหม่/รันซ้ำ) ให้ฟาร์มต่อเอง
+if CFG.auto then
+	setStatus("เปิดฟาร์มต่อจากเดิม รอโหลดตัวละคร...")
+	task.spawn(function()
+		local t = os.clock()
+		while not (healthy() and dataReady()) and os.clock() - t < 180 do task.wait(1) end
+		task.wait(3)
+		if CFG.auto and not Guard.dead then
+			Farm.start()
+			refreshBig()
+		end
+	end)
+end
+]==]
+pcall(function() writefile("Saimai_Main.lua", SRC) end)
+local fn, err = loadstring(SRC)
+if fn then
+	fn()
+else
+	warn("[Saimai] โหลดไม่ได้: " .. tostring(err))
+end
