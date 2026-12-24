@@ -228,7 +228,7 @@ if env.AutoFishStop then pcall(env.AutoFishStop) end
 
 local CFG_FILE = "Saimai_Config.json"
 -- ค่าเริ่มต้น ปรับแล้วจะจำไว้ในไฟล์ ใช้ต่อรอบหน้า
-local CFG = { carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
+local CFG = { lowGfx = true, no3d = false, carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
 	winX = 70, winY = -165, bubX = 14, bubY = -25, mini = false, auto = false, ver = 2 }
 pcall(function()
 	local saved = HttpService:JSONDecode(readfile(CFG_FILE))
@@ -2503,6 +2503,77 @@ text(note, ("ปลาครบ 120 → ขาย · เหยื่อหมด
 	UDim2.new(1, -20, 1, 0), UDim2.fromOffset(10, 0), { TextColor3 = C.dim, TextSize = 11 })
 
 local function setRow(label) return button(card(setPage, 32), label, UDim2.fromScale(1, 1), UDim2.new()) end
+do -- ภาพต่ำสุดสำหรับคลาวโฟน เปิดเองตอนรันสคริปต์ (แก้เฉพาะภาพในเครื่องเรา ไม่ลบพื้น/กำแพง)
+	local okLight, Lighting = pcall(function() return game:GetService("Lighting") end)
+	if not okLight then Lighting = nil end
+	local function render(on) pcall(function() RunService:Set3dRenderingEnabled(on) end) end
+	local function strip(o)
+		if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") or o:IsA("Smoke")
+			or o:IsA("Fire") or o:IsA("Sparkles") or o:IsA("PostEffect") then
+			o.Enabled = false
+		elseif o:IsA("PointLight") or o:IsA("SpotLight") or o:IsA("SurfaceLight") then
+			o.Enabled = false
+		elseif o:IsA("Decal") then -- รวม Texture ด้วย
+			o.Transparency = 1
+		elseif o:IsA("SurfaceAppearance") then
+			o:Destroy()
+		elseif o:IsA("SpecialMesh") then
+			o.TextureId = ""
+		elseif o:IsA("Atmosphere") then
+			o.Density, o.Haze, o.Glare = 0, 0, 0
+		elseif o:IsA("Clouds") then
+			o.Enabled = false
+		elseif o:IsA("BasePart") and not o:IsA("Terrain") then
+			o.CastShadow, o.Reflectance = false, 0
+			o.Material = Enum.Material.SmoothPlastic
+			if o:IsA("MeshPart") then o.TextureID = "" end
+		end
+	end
+	local queue, head, started = {}, 1, false
+	local function start()
+		if started then return end
+		started = true
+		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+		pcall(function() setfpscap(30) end)
+		pcall(function() Lighting.GlobalShadows = false; Lighting.FogEnd = 1e6 end)
+		pcall(function()
+			local t = workspace.Terrain
+			t.WaterWaveSize, t.WaterWaveSpeed, t.WaterReflectance = 0, 0, 0
+		end)
+		local function push(o) queue[#queue + 1] = o end
+		for _, root in ipairs({ workspace, Lighting }) do -- Lighting อาจเป็น nil
+			pcall(function()
+				conns[#conns + 1] = root.DescendantAdded:Connect(push)
+				for _, o in ipairs(root:GetDescendants()) do push(o) end
+			end)
+		end
+		conns[#conns + 1] = RunService.Heartbeat:Connect(function() -- ทยอยทำ ไม่ให้เครื่องค้างตอนเริ่ม
+			local stop = math.min(#queue, head + 149)
+			while head <= stop do
+				local o = queue[head]
+				queue[head] = false
+				head = head + 1
+				pcall(strip, o)
+			end
+			if head > #queue and head > 1 then queue, head = {}, 1 end
+		end)
+	end
+	local gfx, screen = setRow(""), setRow("")
+	local function show()
+		gfx.Text = CFG.lowGfx and "🖼 ภาพต่ำสุด: เปิด" or "🖼 ภาพต่ำสุด: ปิด (เข้าเกมใหม่ถึงกลับสวย)"
+		screen.Text = CFG.no3d and "📴 จอ 3D: ปิด (ประหยัดสุด)" or "🖥 จอ 3D: เปิด"
+	end
+	gfx.Activated:Connect(function()
+		CFG.lowGfx = not CFG.lowGfx; saveCfg()
+		if CFG.lowGfx then start() end
+		show()
+	end)
+	screen.Activated:Connect(function() CFG.no3d = not CFG.no3d; saveCfg(); render(not CFG.no3d); show() end)
+	show()
+	if CFG.lowGfx then start() end
+	if CFG.no3d then render(false) end
+end
+
 for _, it in ipairs({ { "⬆ จุดตก: ขยับเข้าใกล้น้ำ", 2 }, { "⬇ จุดตก: ถอยออกจากน้ำ", -2 } }) do
 	setRow(it[1]).Activated:Connect(function()
 		CFG.near = math.clamp((tonumber(CFG.near) or 2) + it[2], -4, 10)
@@ -3048,6 +3119,7 @@ end)
 
 local function shutdown()
 	Guard.dead, Guard.restarting = true, false
+	pcall(function() RunService:Set3dRenderingEnabled(true) end)
 	stopAll()
 	Fish.destroy()
 	idleConn:Disconnect()
