@@ -1343,7 +1343,13 @@ local function pressPrompt(prompt, done, alive)
 end
 local function reachOf(prompt) return math.clamp(prompt.MaxActivationDistance * 0.6, 3, 8) end
 
-local function spawnCar(alive)
+local function spawnCar(alive, replace) -- replace=true คือคันเก่าหาย/ใช้ไม่ได้ เบิกคันใหม่ทับ
+	local old = replace and myCar() or nil
+	local function fresh()
+		local c = myCar()
+		return c ~= nil and c ~= old
+	end
+	if old then pcall(storeVehicle, old) end -- เก็บคันเก่าก่อนถ้าเก็บได้
 	local folder = workspace:FindFirstChild("Vehicle_Spawners")
 	local remote = RS:FindFirstChild("VehicleGarageAction")
 	local hrp = rootPart()
@@ -1393,7 +1399,7 @@ local function spawnCar(alive)
 	end
 	local function menuOpen() return spawnButton() ~= nil end
 
-	if not myCar() then
+	if not fresh() then
 	setStatus("เปิดเมนูเบิกรถ...")
 	local openBtn
 	waitFor(function() openBtn = guiAt({ "SaimaiGarageTouch", "OpenGarage" }) return shownGui(openBtn) end, 2, alive)
@@ -1408,19 +1414,19 @@ local function spawnCar(alive)
 	local button = spawnButton()
 	if button then
 		setStatus("กดปุ่มเบิกรถ...")
-		pressGui(button, function() return myCar() ~= nil end, alive, true) -- ทัชอย่างเดียว
-		waitFor(function() return myCar() ~= nil end, 4, alive)
+		pressGui(button, fresh, alive, true) -- ทัชอย่างเดียว
+		waitFor(fresh, 4, alive)
 	else
 		report[#report + 1] = "ไม่เจอปุ่ม SpawnActionBtn"
 	end
 	end
-	if not myCar() and ticket then
+	if not fresh() and ticket then
 		remote:FireServer("spawn_selected", CAR_SLOT, nil, ticket)
-		waitFor(function() return myCar() ~= nil end, 4, alive)
+		waitFor(fresh, 4, alive)
 	end
 
 	-- จดปุ่มทั้งหมดไว้ ถ้าเบิกไม่ติดจะได้รู้ว่าต้องกดอันไหน
-	if not myCar() then
+	if not fresh() then
 		for _, d in ipairs(pg and pg:GetDescendants() or {}) do
 			if d:IsA("GuiButton") and shownGui(d) then
 				report[#report + 1] = "BUTTON " .. d:GetFullName()
@@ -1429,7 +1435,7 @@ local function spawnCar(alive)
 	end
 	for _, c in ipairs(listen) do c:Disconnect() end
 
-	if not myCar() then
+	if not fresh() then
 		-- หน้าต่างเบิกรถบอกว่ารถโดนยึด/อยู่พาวด์ไหม
 		UI.pound = false
 		local menu = pg and pg:FindFirstChild("Vehicle Spawner")
@@ -1476,11 +1482,20 @@ local function getInCar(alive)
 		if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ
 		local car, hrp = myCar(), rootPart()
 		local ok
-		if car and hrp and flat(car:GetPivot().Position, hrp.Position) < 400
-			and math.abs(car:GetPivot().Position.Y - hrp.Position.Y) < 60 then
+		local lost = false -- รถกระเด็นไปไกล ตกแมพ หรือตกน้ำ
+		if car and hrp then
+			local at = car:GetPivot().Position
+			lost = flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.Position.Y) >= 60 or wet(at)
+		end
+		if car and hrp and not lost and tries % 4 < 3 then
 			ok = board(car, alive) -- รถยังอยู่ ใช้คันเดิม
+		elseif car and lost and tries % 2 == 1 and math.abs(car:GetPivot().Position.Y - hrp.Position.Y) < 60 then
+			setStatus("เบิกใหม่ไม่ได้ เดินไปหารถ...")
+			walkTo(car:GetPivot().Position, "รถ", alive, 8)
+			ok = board(car, alive)
 		else
-			local ran, result = pcall(spawnCar, alive)
+			if car then setStatus(lost and "รถหาย เบิกคันใหม่..." or "ขึ้นคันเดิมไม่ได้ เบิกใหม่...") end
+			local ran, result = pcall(spawnCar, alive, car ~= nil)
 			ok = ran and result
 			if not ran then warn("[Saimai] เบิกรถพลาด: " .. tostring(result)) end
 		end
@@ -1508,13 +1523,21 @@ end
 
 local function drive(i, alive)
 	local d = DEST[i]
-	Drive.ok = false
-	driveTo(d.key, d.x, d.y, d.z)
-	waitFor(function() return not Drive.busy end, 180, alive)
-	if Drive.busy then token += 1; Drive.busy = false end
-	local car = myCar()
-	local near = car and flat(car:GetPivot().Position, Vector3.new(d.x, d.y, d.z)) < 60
-	return alive() and (Drive.ok or near == true)
+	for attempt = 1, 4 do
+		Drive.ok = false
+		driveTo(d.key, d.x, d.y, d.z)
+		waitFor(function() return not Drive.busy end, 180, alive)
+		if Drive.busy then token += 1; Drive.busy = false end
+		local car = myCar()
+		local near = car and flat(car:GetPivot().Position, Vector3.new(d.x, d.y, d.z)) < 60
+		if not alive() then return false end
+		if Drive.ok or near then return true end
+		if driverSeated() or attempt == 4 then return false end
+		setStatus("หลุดจากรถ กลับไปหารถ...")
+		task.wait(1.5) -- รอตัวกับรถหยุดกระเด็นก่อน
+		if not getInCar(alive) then return false end
+	end
+	return false
 end
 
 local function findVending()
@@ -1856,7 +1879,7 @@ local function fishSession(alive)
 	end
 	Fish.alive = os.clock()
 	Fish.start()
-	while alive() and healthy() and bag("Balt") > 0 do
+	while alive() and healthy() and bag("Balt") > 0 and fishCount() < 120 do
 		if os.clock() - Fish.alive > 10 then
 			setStatus("ไม่ตกปลาเกิน 10 วิ รีเซ็ตจุด")
 			Fish.reelIn()
@@ -1876,10 +1899,11 @@ local function fishSession(alive)
 		task.wait(0.25)
 	end
 	if hold and hold.Parent then hold.Anchored = false end
+	if fishCount() >= 120 then Fish.reelIn() end -- ปลาครบ เก็บเบ็ดก่อนออกเดิน
 	Fish.stop()
 end
 
-local function sellTrip(alive)
+local function sellTrip(alive, sell) -- sell=false คือไปซื้อของอย่างเดียว
 	Fish.reelIn()
 	task.wait(0.2)
 	local car
@@ -1898,7 +1922,7 @@ local function sellTrip(alive)
 		if not exitAndLock(car, alive) then return false, "ลงรถไม่สำเร็จ" end
 	end
 	-- เช็กกระเป๋าอีกรอบตรงจุดนี้: มีปลาค่อยไปขาย ไม่มีก็ไปซื้อเลย
-	if fishCount() > 0 then
+	if sell and fishCount() > 0 then
 		STATS.step = "ขายปลา"
 		if not walkTo(SELL_POS, "เคาน์เตอร์ขาย", alive, 3) then return false, "เดินไปขายไม่ถึง" end
 		if not sellAll() and fishCount() > 0 then
@@ -1940,10 +1964,17 @@ function Farm.start()
 					Fish.stop()
 					setStatus("รอตัวละครเกิดใหม่...")
 					task.wait(2)
-				elseif bag("Balt") > 0 and not fished and fishCount() >= 30 then
+				elseif fishCount() >= 120 then
+					STATS.step = "ปลาครบ " .. fishCount() .. " ตัว ไปขาย"
+					setStatus(STATS.step)
+					local done, why = sellTrip(alive, true)
+					if not done then error(why, 0) end
+					fished = false
+					fails = 0
+				elseif not fished and fishCount() >= 30 then
 					STATS.step = "ปลาค้าง " .. fishCount() .. " ตัว ไปขายก่อน"
 					setStatus(STATS.step)
-					local done, why = sellTrip(alive)
+					local done, why = sellTrip(alive, true)
 					if not done then error(why, 0) end
 					fished = true -- ขายรอบนี้แล้ว ถ้าขายไม่ผ่านก็ไม่วนซ้ำ ไปฟามต่อ
 					fails = 0
@@ -1958,10 +1989,13 @@ function Farm.start()
 						error("ไปจุดตกปลาไม่ได้", 0)
 					end
 				else
-					STATS.step = fishCount() > 0 and "เหยื่อหมด ไปขาย" or "เหยื่อหมด ไปซื้อ"
-					local done, why = sellTrip(alive)
+					STATS.step = "เหยื่อหมด ไปซื้อ"
+					local done, why = sellTrip(alive, false)
+					-- เงินไม่พอซื้อเหยื่อ ต้องขายปลาก่อน ไม่งั้นติดอยู่ตรงนี้
+					if not done and UI.problem == "เงินในธนาคารไม่พอ" and fishCount() > 0 then
+						done, why = sellTrip(alive, true)
+					end
 					if not done then error(why, 0) end
-					fished = false -- จบรอบ รอบใหม่เช็กปลาค้างได้อีก
 					fails = 0
 				end
 			end)
@@ -2169,7 +2203,7 @@ slider("🏃 ความเร็ววิ่ง", "walkSpeed", 16, 28, 1)
 slider("🍚 กินเมื่อต่ำกว่า", "eatAt", 10, 100, 5, "%")
 
 local note = card(farmPage, 46)
-text(note, ("เหยื่อหมด → ขาย + ซื้อเหยื่อครบ %d\nน้ำต่ำกว่า %d → ซื้อครบ %d"):format(BAIT_TARGET, WATER_MIN, WATER_TARGET),
+text(note, ("ปลาครบ 120 → ขาย · เหยื่อหมด → ซื้อครบ %d\nน้ำต่ำกว่า %d → ซื้อครบ %d"):format(BAIT_TARGET, WATER_MIN, WATER_TARGET),
 	UDim2.new(1, -20, 1, 0), UDim2.fromOffset(10, 0), { TextColor3 = C.dim, TextSize = 11 })
 
 local function setRow(label) return button(card(setPage, 32), label, UDim2.fromScale(1, 1), UDim2.new()) end
