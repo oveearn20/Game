@@ -296,17 +296,88 @@ local function freeBody()
 	hrp.Anchored = false
 end
 
--- ===== สแกนโครงสร้างรอบทางเดิน แล้วหาเส้นอ้อม (A* บนตาราง) =====
-local gridPath, markBad
+-- เลิกใช้ noclip แล้ว (เก็บชื่อไว้ให้ส่วนอื่นเรียกได้ ไม่ทำอะไร)
+local noclipHold = false
+local function noclip() end
+
+-- ขยับแบบวาปทีละก้าวสั้น ๆ ใช้เฉพาะตอนเดินไม่ได้ (ระยะไม่เกิน maxDist)
+local function hop(target, alive, maxDist)
+	local hrp = rootPart()
+	if not hrp or seated() then return false end
+	local from = hrp.Position
+	local total = (target - from).Magnitude
+	if total > 150 and not maxDist then return false end
+	local reach = math.min(total, maxDist or total)
+	if reach < 0.1 then return true end
+	local unit = (target - from).Unit
+	local look = hrp.CFrame.LookVector
+	hrp.Anchored = true
+	for i = 1, math.ceil(reach / 5) do
+		if not (alive() and hrp.Parent) then break end
+		local step = math.min(i * 5, reach)
+		local pos = from + unit * step + Vector3.new(0, step < reach and 1.5 or 0, 0)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
+		task.wait(0.15)
+	end
+	if hrp.Parent then hrp.Anchored = false end
+	task.wait(0.4)
+	return hrp.Parent ~= nil
+end
+local function wet(pos)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { lp.Character }
+	local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), rp)
+	return hit == nil or hit.Material == Enum.Material.Water
+end
+
+-- ===== หาเส้นทาง: โล่งเดินตรง มีอะไรขวางค่อยคำนวณทางอ้อม (ไกลสุด 300) =====
+local planPath, markBad, walkable
 do
-	local CELL = 2.5
-	local bad = {} -- ช่องที่เคยเดินติด จำไว้ไม่ผ่านอีก
-	local function badKey(v) return math.floor(v.X / CELL + 0.5) .. ":" .. math.floor(v.Z / CELL + 0.5) end
-	function markBad(v) bad[badKey(v)] = true end
+	local bad = {} -- จุดที่เคยเดินติด เลี่ยงไว้ 60 วิ
+	local function badKey(x, z) return math.floor(x / 4 + 0.5) .. ":" .. math.floor(z / 4 + 0.5) end
+	function markBad(v) bad[badKey(v.X, v.Z)] = os.clock() + 60 end
+
+	local rp, op
+	local function refresh()
+		local ignore = {}
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl.Character then ignore[#ignore + 1] = pl.Character end
+		end
+		rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.FilterDescendantsInstances = ignore
+		rp.RespectCanCollide = true
+		op = OverlapParams.new()
+		op.FilterType = Enum.RaycastFilterType.Exclude
+		op.FilterDescendantsInstances = ignore
+		op.RespectCanCollide = true
+	end
+
+	-- เดินจาก a (ระดับพื้น) ตรงไปที่ x,z ได้ไหม: มีพื้น ไม่ใช่น้ำ ไม่สูงต่างเกิน และตัวไม่ชน
+	function walkable(a, x, z)
+		if not rp then refresh() end
+		local dx, dz = x - a.X, z - a.Z
+		local dist = math.sqrt(dx * dx + dz * dz)
+		if dist < 0.1 then return a end
+		local n = math.ceil(dist / 3)
+		local prev = a
+		for i = 1, n do
+			local px, pz = a.X + dx * i / n, a.Z + dz * i / n
+			local hit = workspace:Raycast(Vector3.new(px, prev.Y + 3.5, pz), Vector3.new(0, -9, 0), rp)
+			if not hit or hit.Material == Enum.Material.Water or math.abs(hit.Position.Y - prev.Y) > 2.6 then return nil end
+			local cur = Vector3.new(px, hit.Position.Y, pz)
+			local from = prev + Vector3.new(0, 2.8, 0)
+			local move = cur - prev
+			if workspace:Blockcast(CFrame.lookAt(from, from + move), Vector3.new(2.6, 3.2, 0.4), move, rp) then return nil end
+			prev = cur
+		end
+		return prev
+	end
 
 	local function push(heap, node)
-		heap[#heap + 1] = node
-		local i = #heap
+		local i = #heap + 1
 		while i > 1 and heap[i // 2].f > node.f do
 			heap[i] = heap[i // 2]
 			i //= 2
@@ -329,85 +400,49 @@ do
 		return top
 	end
 
-	function gridPath(from, to, radius)
-		local ignore = { lp.Character }
-		for _, pl in ipairs(Players:GetPlayers()) do
-			if pl.Character then ignore[#ignore + 1] = pl.Character end
-		end
-		local rp = RaycastParams.new()
-		rp.FilterType = Enum.RaycastFilterType.Exclude
-		rp.FilterDescendantsInstances = ignore
-		rp.RespectCanCollide = true
-		local op = OverlapParams.new()
-		op.FilterType = Enum.RaycastFilterType.Exclude
-		op.FilterDescendantsInstances = ignore
-		op.RespectCanCollide = true
-
-		local hrp, hum = rootPart(), humanoid()
-		if not (hrp and hum) then return nil end
-		local feet = hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2
-		local goalR = math.max(radius or 2, 3.5)
-		local minX, maxX = math.min(from.X, to.X) - 45, math.max(from.X, to.X) + 45
-		local minZ, maxZ = math.min(from.Z, to.Z) - 45, math.max(from.Z, to.Z) + 45
-
-		-- คืน (ความสูงพื้น, ค่าความเสี่ยง) หรือ nil ถ้าเดินไม่ได้
-		local function probe(x, z, y)
-			local hit = workspace:Raycast(Vector3.new(x, y + 3.5, z), Vector3.new(0, -9, 0), rp)
-			if not hit or hit.Material == Enum.Material.Water then return nil end
-			local gy = hit.Position.Y
-			if math.abs(gy - y) > 2.6 then return nil end
-			-- ตัวละครยืนได้ไหม (เว้นความสูงขั้นบันได)
-			if #workspace:GetPartBoundsInBox(CFrame.new(x, gy + 3.4, z), Vector3.new(2.8, 3.6, 2.8), op) > 0 then return nil end
-			-- ใกล้สิ่งกีดขวาง: เดินได้แต่แพง เส้นจะอ้อมห่างออกไปเอง
-			local near = #workspace:GetPartBoundsInBox(CFrame.new(x, gy + 3.4, z), Vector3.new(7, 3.6, 7), op) > 0
-			return gy, near and 2.5 or 0
-		end
+	-- A* คืน (จุดบนเส้นทาง, ถึงเป้าไหม) ถ้าไม่ถึงจะคืนทางไปจุดที่ใกล้เป้าที่สุด
+	local function search(start, to, radius, cell, margin, alive)
+		local minX, maxX = math.min(start.X, to.X) - margin, math.max(start.X, to.X) + margin
+		local minZ, maxZ = math.min(start.Z, to.Z) - margin, math.max(start.Z, to.Z) + margin
 		local function h(x, z) return math.sqrt((x - to.X) ^ 2 + (z - to.Z) ^ 2) end
-
-		local sx, sz = math.floor(from.X / CELL + 0.5), math.floor(from.Z / CELL + 0.5)
-		local start = { ix = sx, iz = sz, y = feet, g = 0, f = h(from.X, from.Z) }
-		local open, seen = { start }, { [sx .. ":" .. sz] = start }
-		local count = 0
-		while #open > 0 and count < 7000 do
+		local first = { ix = 0, iz = 0, pos = start, g = 0, f = h(start.X, start.Z), risk = 0 }
+		local open, seen = { first }, { ["0:0"] = first }
+		local best, bestH, count = first, first.f, 0
+		local goal
+		while #open > 0 and count < 9000 and alive() do
 			local n = pop(open)
 			if not n.closed then
 				n.closed = true
 				count += 1
-				if count % 250 == 0 then task.wait() end
-				local x, z = n.ix * CELL, n.iz * CELL
-				if h(x, z) <= goalR then
-					local raw = {}
-					while n do
-						table.insert(raw, 1, Vector3.new(n.ix * CELL, n.y + 3, n.iz * CELL))
-						n = n.parent
-					end
-					-- เหลือเฉพาะจุดเลี้ยว
-					local out = {}
-					for k = 2, #raw do
-						local a, b, c = raw[k - 1], raw[k], raw[k + 1]
-						if not c or (b - a).Unit:Dot((c - b).Unit) < 0.99 or k % 5 == 0 then
-							out[#out + 1] = { pos = b, jump = b.Y - a.Y > 1.2 }
-						end
-					end
-					out[#out + 1] = { pos = to }
-					return out
-				end
+				if count % 150 == 0 then task.wait() end
+				local d = h(n.pos.X, n.pos.Z)
+				if d < bestH then best, bestH = n, d end
+				if d <= math.max(radius, cell) then goal = n break end
 				for dx = -1, 1 do
 					for dz = -1, 1 do
 						if dx ~= 0 or dz ~= 0 then
 							local ix, iz = n.ix + dx, n.iz + dz
 							local key = ix .. ":" .. iz
-							local px, pz = ix * CELL, iz * CELL
+							local x, z = start.X + ix * cell, start.Z + iz * cell
 							local m = seen[key]
-							if not (m and m.closed) and not bad[key] and px >= minX and px <= maxX and pz >= minZ and pz <= maxZ then
-								local y, risk
-								if m then y, risk = m.y, m.risk else y, risk = probe(px, pz, n.y) end
-								if y and math.abs(y - n.y) <= 2.6 then
-									local g = n.g + CELL * ((dx ~= 0 and dz ~= 0) and 1.414 or 1) * (1 + risk)
-									if not m or g < m.g then
-										local node = { ix = ix, iz = iz, y = y, risk = risk, g = g, f = g + h(px, pz), parent = n }
-										seen[key] = node
-										push(open, node)
+							local blocked = bad[badKey(x, z)]
+							if not (m and m.closed) and not (blocked and blocked > os.clock())
+								and x >= minX and x <= maxX and z >= minZ and z <= maxZ then
+								local step = cell * ((dx ~= 0 and dz ~= 0) and 1.414 or 1)
+								if not m or n.g + step < m.g then
+									local pos = walkable(n.pos, x, z)
+									if pos then
+										local nearStart = (pos - start).Magnitude < 6
+										-- ปลายทางต้องยืนได้ (ข้างจุดเริ่มยกเว้น จะได้ออกจากข้างรถได้)
+										if nearStart or #workspace:GetPartBoundsInBox(CFrame.new(pos + Vector3.new(0, 2.9, 0)), Vector3.new(2.6, 3, 2.6), op) == 0 then
+											local risk = #workspace:GetPartBoundsInBox(CFrame.new(pos + Vector3.new(0, 2.9, 0)), Vector3.new(6, 3, 6), op) > 0 and 0.8 or 0
+											local g = n.g + step * (1 + risk)
+											if not m or g < m.g then
+												local node = { ix = ix, iz = iz, pos = pos, g = g, f = g + h(x, z) * 1.15, parent = n }
+												seen[key] = node
+												push(open, node)
+											end
+										end
 									end
 								end
 							end
@@ -416,93 +451,77 @@ do
 				end
 			end
 		end
-		return nil
+		local n = goal or best
+		local raw = {}
+		while n do
+			table.insert(raw, 1, n.pos)
+			n = n.parent
+		end
+		-- ดึงเส้นให้ตรง: ข้ามจุดกลางที่เดินตรงถึงกันได้
+		local out, i = {}, 1
+		while i < #raw do
+			local k = math.min(#raw, i + 10)
+			while k > i + 1 and not walkable(raw[i], raw[k].X, raw[k].Z) do k -= 1 end
+			out[#out + 1] = { pos = raw[k], jump = raw[k].Y - raw[i].Y > 1.2 }
+			i = k
+		end
+		return out, goal ~= nil
+	end
+
+	function planPath(to, radius, alive)
+		local hrp, hum = rootPart(), humanoid()
+		if not (hrp and hum) then return { { pos = to } }, false end
+		refresh()
+		local feet = Vector3.new(hrp.Position.X, hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2, hrp.Position.Z)
+		local flatDist = Vector3.new(to.X - feet.X, 0, to.Z - feet.Z).Magnitude
+		local aim, full = to, true
+		if flatDist > 300 then -- ไกลมาก วางทีละช่วง
+			aim = feet + Vector3.new(to.X - feet.X, 0, to.Z - feet.Z).Unit * 300
+			radius, full = 8, false
+		end
+		if walkable(feet, aim.X, aim.Z) then return { { pos = aim } }, full end -- โล่ง เดินตรงเลย
+		setStatus("มีอะไรขวาง กำลังหาทางอ้อม...")
+		local list, ok = search(feet, aim, radius, 4, 60, alive)
+		if not ok then -- กว้างขึ้น ละเอียดขึ้นสำหรับช่องแคบ
+			local list2, ok2 = search(feet, aim, radius, flatDist < 90 and 2.5 or 4, flatDist < 90 and 70 or 150, alive)
+			if ok2 or #list2 > #list then list, ok = list2, ok2 end
+		end
+		if ok then list[#list + 1] = { pos = aim } end
+		return list, ok and full
 	end
 end
 
-local function pathPoints(from, to, radius)
-	local ok, found = pcall(gridPath, from, to, radius)
-	if ok and found then return found end
-	if not ok then warn("[Saimai] สแกนทางพลาด: " .. tostring(found)) end
-	local list = {}
-	pcall(function()
-		local path = PathfindingService:CreatePath({ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 6 })
-		path:ComputeAsync(from, to)
-		if path.Status == Enum.PathStatus.Success then
-			for _, w in ipairs(path:GetWaypoints()) do
-				list[#list + 1] = { pos = w.Position, jump = w.Action == Enum.PathWaypointAction.Jump }
-			end
-		end
-	end)
-	list[#list + 1] = { pos = to }
-	return list
-end
-
--- เช็กว่าทางกว้างเท่าตัวละครโล่งไหม (เสาที่โดนแค่ไหล่ก็เห็น)
-local function clearWay(hrp, dir, dist)
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = { lp.Character }
-	rp.RespectCanCollide = true
-	local from = hrp.Position - Vector3.new(0, 0.2, 0)
-	return workspace:Blockcast(CFrame.lookAt(from, from + dir), Vector3.new(2.8, 2.4, 0.4), dir * dist, rp) == nil
-end
-local function turn(dir, deg) return CFrame.Angles(0, math.rad(deg), 0):VectorToWorldSpace(dir) end
-
--- ===== noclip เฉพาะตอนติด =====
-local noclipConn, noclipHold = nil, false
-local noclipped = {}
-local function noclip(on)
-	if on and not noclipConn then
-		noclipConn = RunService.Stepped:Connect(function()
-			if not lp.Character then return end
-			for _, d in ipairs(lp.Character:GetDescendants()) do
-				if d:IsA("BasePart") and d.CanCollide then
-					noclipped[d] = true
-					d.CanCollide = false
-				end
-			end
-		end)
-		setStatus("ติดนาน เปิด noclip ชั่วคราว")
-	elseif not on and noclipConn then
-		noclipConn:Disconnect()
-		noclipConn = nil
-		for part in pairs(noclipped) do
-			if part.Parent then part.CanCollide = true end
-		end
-		table.clear(noclipped)
-	end
-end
-
--- ขยับแบบวาปทีละก้าวสั้น ๆ ใช้เฉพาะตอนเดินไม่ได้ (ระยะไม่เกิน maxDist)
-local function hop(target, alive, maxDist)
-	local hrp = rootPart()
-	if not hrp or seated() then return false end
-	local from = hrp.Position
-	local total = (target - from).Magnitude
-	if total > 150 then return false end
-	local reach = math.min(total, maxDist or total)
-	if reach < 0.1 then return true end
-	local unit = (target - from).Unit
+-- บัคเมื่อไหร่: ถอยออกมาทางที่โล่งก่อน แล้วค่อยวิ่งเข้าไปใหม่
+local function backOff(alive, setMove)
+	local hum, hrp = humanoid(), rootPart()
+	if not (hum and hrp) or seated() then return end
 	local look = hrp.CFrame.LookVector
-	hrp.Anchored = true
-	for i = 1, math.ceil(reach / 5) do
-		if not (alive() and hrp.Parent) then break end
-		local pos = from + unit * math.min(i * 5, reach)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
-		task.wait(0.15)
+	local away = Vector3.new(-look.X, 0, -look.Z)
+	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
+	local feet = Vector3.new(hrp.Position.X, hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2, hrp.Position.Z)
+	local dir, dist
+	for _, d in ipairs({ 9, 5 }) do
+		for _, deg in ipairs({ 0, 45, -45, 90, -90, 135, -135 }) do
+			local a = math.rad(deg)
+			local c, sn = math.cos(a), math.sin(a)
+			local v = Vector3.new(away.X * c - away.Z * sn, 0, away.X * sn + away.Z * c)
+			if walkable(feet, feet.X + v.X * d, feet.Z + v.Z * d) then dir, dist = v, d break end
+		end
+		if dir then break end
 	end
-	if hrp.Parent then hrp.Anchored = false end
-	task.wait(0.4)
-	return hrp.Parent ~= nil
-end
-local function wet(pos)
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = { lp.Character }
-	local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), rp)
-	return hit == nil or hit.Material == Enum.Material.Water
+	if not dir then -- ล้อมทุกด้าน วาปถอยนิดเดียว
+		hop(hrp.Position + away * 6 + Vector3.new(0, 2, 0), alive, 8)
+		return
+	end
+	setStatus("ถอยออกมาก่อน แล้วไปใหม่")
+	local start, began = hrp.Position, os.clock()
+	while alive() and hrp.Parent and os.clock() - began < 1.5 do
+		local moved = Vector3.new(hrp.Position.X - start.X, 0, hrp.Position.Z - start.Z).Magnitude
+		if moved >= dist - 1 then break end
+		setMove(dir)
+		task.wait()
+	end
+	setMove(Vector3.zero)
 end
 
 local function walkOnce(target, alive, radius)
@@ -517,106 +536,71 @@ local function walkOnce(target, alive, radius)
 	end)
 
 	local function flatTo(v) return Vector3.new(v.X - hrp.Position.X, 0, v.Z - hrp.Position.Z) end
-	setStatus("สแกนทาง...")
-	local list = pathPoints(hrp.Position, target, radius)
-	local i = math.min(2, #list) -- จุดแรกคือที่ยืนอยู่ ข้ามไป จะได้ไม่เดินย้อน
-	local deadline = os.clock() + flatTo(target).Magnitude / 6 + 30
-	local checkAt, lastPos, stuck = os.clock(), hrp.Position, 0
-	local side, sideHold = 1, 0 -- เลือกอ้อมข้างไหนแล้วยึดข้างนั้น กันเดินส่าย
-	local escapeDir, escapeUntil = nil, 0
+	pcall(function() lp:RequestStreamAroundAsync(target, 3) end) -- ให้แมพปลายทางโหลดก่อน
+	local list, i, stuck, wpBest, wpAt, checkAt, plannedAt
+	local deadline = os.clock() + flatTo(target).Magnitude / 6 + 45
+	local function replan()
+		moveDir = Vector3.zero
+		local began = os.clock()
+		local ok, found = pcall(planPath, target, radius, alive)
+		if not ok then warn("[Saimai] หาทางพลาด: " .. tostring(found)) end
+		list = (ok and found and #found > 0) and found or { { pos = target } }
+		i, wpBest, wpAt = 1, math.huge, os.clock()
+		checkAt, plannedAt = os.clock() + 0.4, os.clock()
+		deadline += os.clock() - began
+	end
+	stuck = 0
+	replan()
 	local done = false
-	local best, bestAt = flatTo(target).Magnitude, os.clock() -- ระยะใกล้เป้าที่สุดที่เคยไปถึง
 
 	while alive() and hum.Health > 0 and hrp.Parent and os.clock() < deadline do
 		local goal = flatTo(target)
 		if goal.Magnitude < radius then done = true break end
 
-		-- เดินวน: ขยับอยู่แต่ไม่เข้าใกล้เป้าเลย
-		if goal.Magnitude < best - 1.5 then
-			best, bestAt = goal.Magnitude, os.clock()
-		elseif not noclipConn and os.clock() - bestAt > 4 then
-			if radius >= 3 and goal.Magnitude < radius + 6 then done = true break end -- ใกล้พอแล้ว ทำงานต่อเลย
-			noclip(true) -- เดินตรงทะลุไปเลย
-			setStatus("เดินวน เปิด noclip ตรงไป")
-		elseif noclipConn and os.clock() - bestAt > 4 then
-			setStatus("ยังติด ขยับไปทีละนิด")
-			hop(target, alive, 6)
-			bestAt = os.clock()
-		end
-
-		-- ผ่านจุดบนเส้นทาง
-		local reach = 2.8
-		while i < #list and flatTo(list[i].pos).Magnitude < reach do
+		while i < #list and flatTo(list[i].pos).Magnitude < 2.5 do
 			i += 1
+			stuck, wpBest, wpAt = 0, math.huge, os.clock()
 			if list[i].jump then hum.Jump = true end
 		end
 		local off = flatTo(list[i].pos)
-		local want = off.Magnitude > 0.1 and off.Unit or goal.Unit
-		local look = math.min(3 + CFG.walkSpeed * 0.18, off.Magnitude + 1)
-		local dir = want
 
-		if noclipConn then
-			dir = want -- ทะลุได้แล้ว เดินตามเส้นตรง ๆ
-		elseif os.clock() < escapeUntil then
-			dir = escapeDir
-		elseif not clearWay(hrp, want, look) then
-			local found
-			for _, s in ipairs({ side, -side }) do
-				for _, deg in ipairs({ 25, 45, 65, 90 }) do
-					local d = turn(want, deg * s)
-					if clearWay(hrp, d, look) then found, side = d, s break end
-				end
-				if found or os.clock() < sideHold then break end
-			end
-			if found then
-				dir, sideHold = found, os.clock() + 1
-			else
-				dir = turn(want, 100 * side)
-				hum.Jump = true
-			end
-		end
-
-		-- ข้างหน้าเป็นน้ำ/ขอบ เลี้ยวหนี (ใกล้เป้าแล้วไม่ต้องเช็ก เพราะจุดตกอยู่ริมน้ำ)
-		if goal.Magnitude > 4 and not wet(hrp.Position) and wet(hrp.Position + dir * 2.5) then
-			local safe
-			for _, deg in ipairs({ 45, -45, 90, -90, 135, -135 }) do
-				local d = turn(dir, deg)
-				if not wet(hrp.Position + d * 2.5) then safe = d break end
-			end
-			dir = safe or -dir
-			moveDir = Vector3.zero -- ตัดแรงเฉื่อยเดิมทิ้ง
-		end
-
-		-- หมุนทิศแบบนุ่มนวล ไม่สะบัด
-		local prev = moveDir.Magnitude > 0.05 and moveDir.Unit or dir
-		local mixed = prev:Lerp(dir, 0.35)
-		if mixed.Magnitude < 0.2 then mixed = dir end
-		moveDir = mixed.Unit * math.clamp(goal.Magnitude / 6, 0.4, 1)
-
-		if os.clock() - checkAt > 0.6 then
-			local moved = Vector3.new(hrp.Position.X - lastPos.X, 0, hrp.Position.Z - lastPos.Z).Magnitude
-			if moved < 1.2 and not noclipConn then
+		local last = list[i].pos - target
+		local atEnd = math.sqrt(last.X * last.X + last.Z * last.Z) < 1.5 -- จุดนี้คือเป้าจริง
+		if off.Magnitude < 2.5 and not atEnd then -- สุดเส้นที่วางได้แล้วแต่ยังไม่ถึง วางช่วงต่อไป
+			if os.clock() - plannedAt > 1 then replan() else moveDir = goal.Unit end
+		else
+			local dir = off.Magnitude > 0.1 and off.Unit or goal.Unit
+			if off.Magnitude < wpBest - 0.8 then
+				wpBest, wpAt = off.Magnitude, os.clock()
+			elseif os.clock() - wpAt > 1.2 then
+				if radius >= 3 and goal.Magnitude < radius + 6 then done = true break end -- ใกล้พอแล้ว
 				stuck += 1
-				if stuck >= (noclipHold and 1 or 3) then noclip(true) end -- เดินไปรถ: ติดครั้งแรกเปิดเลย
 				hum.Jump = true
-				freeBody()
-				side = -side
-				escapeDir = turn(want, (stuck % 3 == 0 and 150 or 95) * side)
-				escapeUntil = os.clock() + 0.45
-				sideHold = os.clock() + 1.5
-				markBad(hrp.Position + want * 2.5) -- จำจุดที่ติด แล้ววางเส้นใหม่
-				moveDir = Vector3.zero
-				list = pathPoints(hrp.Position, target, radius)
-				i = math.min(2, #list)
-				deadline += 8
-				setStatus("ติดทาง กำลังอ้อม... (" .. stuck .. ")")
+				markBad(hrp.Position + dir * 3)
+				backOff(alive, function(v) moveDir = v end)
+				if stuck >= 3 then -- อ้อมแล้วยังไม่หลุด ค่อยวาปออกนิดเดียว
+					moveDir = Vector3.zero
+					setStatus("ติดจริง วาปออกไปนิด")
+					hop(hrp.Position + dir * math.min(4 + stuck * 2, goal.Magnitude) + Vector3.new(0, 1.5, 0), alive, 18)
+				end
+				replan()
+				continue
 			end
-			lastPos, checkAt = hrp.Position, os.clock()
+			-- ระหว่างเดิน ถ้ามีของมาขวางช่วงหน้า (รถ/คน) ให้คำนวณใหม่
+			if os.clock() > checkAt then
+				checkAt = os.clock() + 0.4
+				local feet = Vector3.new(hrp.Position.X, hrp.Position.Y - hum.HipHeight - hrp.Size.Y / 2, hrp.Position.Z)
+				local ahead = hrp.Position + dir * math.min(7, off.Magnitude)
+				if goal.Magnitude > 6 and os.clock() - plannedAt > 2 and not walkable(feet, ahead.X, ahead.Z) then
+					replan()
+					continue
+				end
+			end
+			moveDir = dir * math.clamp(goal.Magnitude / 6, 0.45, 1)
 		end
 		task.wait()
 	end
 
-	if not noclipHold then noclip(false) end
 	RunService:UnbindFromRenderStep("SaimaiWalk")
 	hum:Move(Vector3.zero, false)
 	hum.WalkSpeed = oldSpeed
@@ -625,21 +609,32 @@ end
 
 local function walkTo(target, placeName, alive, radius)
 	radius = radius or 2
-	for try = 1, 3 do
+	for try = 1, 2 do
 		if not alive() then return false end
+		if try > 1 then
+			backOff(alive, function(v)
+				local hum = humanoid()
+				if hum then hum:Move(v, false) end
+			end)
+		end
 		setStatus("เดินไป" .. placeName .. (try > 1 and (" (ลองรอบ " .. try .. ")") or "..."))
-		if try == 3 then noclip(true) end -- สองรอบแรกไม่ถึง รอบสุดท้ายทะลุไปเลย
-		if walkOnce(target, alive, radius) then return true end
+		local ok, arrived = pcall(walkOnce, target, alive, radius)
+		if not ok then -- พังกลางทาง ต้องปลดปุ่มเดินเสมอ ไม่งั้นวิ่งค้าง
+			warn("[Saimai] เดินพลาด: " .. tostring(arrived))
+			pcall(function() RunService:UnbindFromRenderStep("SaimaiWalk") end)
+			local hum = humanoid()
+			if hum then hum:Move(Vector3.zero, false) end
+		elseif arrived then
+			return true
+		end
 		task.wait(0.3)
 	end
-	setStatus("เดินไม่ถึง วาปไปทีละก้าว")
+	setStatus("เดินไม่ถึง วาปไปเลย")
 	if alive() then hop(target, alive) end
-	noclip(noclipHold)
 	-- ใกล้พอใช้งานได้แล้ว (เช่น เคาน์เตอร์/ตู้บังอยู่)
 	local hrp = rootPart()
-	if hrp and Vector3.new(target.X - hrp.Position.X, 0, target.Z - hrp.Position.Z).Magnitude < radius + 2 then return true end
-	return alive() and hrp ~= nil and radius >= 3
-		and Vector3.new(target.X - hrp.Position.X, 0, target.Z - hrp.Position.Z).Magnitude < radius + 6
+	return alive() and hrp ~= nil
+		and Vector3.new(target.X - hrp.Position.X, 0, target.Z - hrp.Position.Z).Magnitude < radius + (radius >= 3 and 6 or 2)
 end
 
 local function findWaterDir(origin)
@@ -860,6 +855,7 @@ local function driveTo(destKey, x, y, z)
 	end
 
 	task.spawn(function()
+		local ran, why = pcall(function()
 		local route, counter, kind
 
 		if presetRoute then
@@ -1110,6 +1106,11 @@ local function driveTo(destKey, x, y, z)
 		brake() -- ครอบคลุมกรณีกดหยุด/ลงจากรถกลางทาง ไม่ใช่แค่ถึงจุดหมาย
 		if my == token and not presetRoute then clearGameWaypoint() end
 		if my == token then Drive.busy = false end
+		end)
+		if not ran then
+			warn("[Saimai] ขับรถพลาด: " .. tostring(why))
+			if my == token then Drive.busy = false end
+		end
 	end)
 end
 
@@ -1455,7 +1456,8 @@ local function getInCar(alive)
 	if driverSeated() then return true end
 	if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ
 	local car, hrp = myCar(), rootPart()
-	if car and hrp and flat(car:GetPivot().Position, hrp.Position) < 400 then
+	if car and hrp and flat(car:GetPivot().Position, hrp.Position) < 400
+		and math.abs(car:GetPivot().Position.Y - hrp.Position.Y) < 60 then
 		if board(car, alive) then
 			boardFails = 0
 			return true
@@ -1602,6 +1604,7 @@ local function buySupplies(alive)
 		return items
 	end
 	local problem = "ไม่รู้สาเหตุ"
+	UI.batch = nil -- เริ่มรอบซื้อใหม่ด้วยจำนวนปกติ
 	for try = 1, 14 do
 		if #need() == 0 then closeShop(alive) return true end
 		if not alive() then return false end
@@ -1683,7 +1686,7 @@ local function sellAll()
 		return r:InvokeServer("sellAll", "fish", nil, nil)
 	end)
 	if ok and type(res) == "table" then
-		STATS.earned += tonumber(tostring(res.msg):match("ได้รับเงิน%s*(%d+)")) or 0
+		STATS.earned += tonumber(tostring(res.msg):gsub(",", ""):match("ได้รับเงิน%D-(%d+)")) or 0
 		setStatus(tostring(res.msg))
 		return res.ok == true
 	end
@@ -1800,7 +1803,12 @@ local function sellTrip(alive)
 	if fishCount() > 0 then
 		STATS.step = "ขายปลา"
 		if not walkTo(SELL_POS, "เคาน์เตอร์ขาย", alive, 3) then return false, "เดินไปขายไม่ถึง" end
-		sellAll()
+		if not sellAll() and fishCount() > 0 then
+			setStatus("ขายไม่ผ่าน ขยับเข้าใกล้แล้วลองใหม่")
+			task.wait(2)
+			hop(SELL_POS, alive)
+			if not sellAll() then setStatus("ยังขายไม่ได้ จะขายรอบหน้า") end
+		end
 	end
 	STATS.step = "ซื้อของ"
 	if not buySupplies(alive) then return false, "ซื้อไม่ได้: " .. tostring(UI.problem) end
@@ -1854,6 +1862,13 @@ function Farm.start()
 				if rootPart() then rootPart().Anchored = false end
 				RunService:UnbindFromRenderStep("SaimaiWalk")
 				warn("[Saimai] " .. tostring(err))
+				pcall(function()
+					if seated() and fails >= 2 then freeBody() end -- บัคซ้ำในรถ ลงก่อน
+					backOff(alive, function(v)
+						local hum = humanoid()
+						if hum then hum:Move(v, false) end
+					end)
+				end)
 				setStatus(("ติดปัญหา: %s (ลองใหม่ครั้งที่ %d)"):format(tostring(err), fails))
 				task.wait(math.min(3 * fails, 30)) -- ถอยเวลารอ ไม่ยิงรัว
 			end
@@ -2364,7 +2379,7 @@ end)
 			local text = stateLabel.Text:gsub("%d+", "") -- ไม่นับตัวเลขที่วิ่งเป็นการเปลี่ยน
 			if now - lastPush >= 15 or (text ~= lastText and now - lastPush >= 3) then
 				lastPush, lastText = now, text
-				pushWeb()
+				pcall(pushWeb)
 			end
 			task.wait(1)
 		end
@@ -2378,7 +2393,8 @@ end)
 			local red = Farm.on and stateLabel.TextColor3 == C.red
 			if share and (now >= nextBoard or (red ~= wasRed and now - lastBoard >= 15)) then
 				wasRed, lastBoard, nextBoard = red, now, now + 55 + math.random() * 10
-				if updateBoard() then
+				local sentOk, updated = pcall(updateBoard)
+				if sentOk and updated then
 					warned = false
 				elseif not warned then
 					warned = true
@@ -2388,15 +2404,15 @@ end)
 			if Farm.on ~= wasOn then
 				wasOn, lastReport = Farm.on, now
 				task.wait(1)
-				send(Farm.on and "เริ่มฟาร์ม" or "หยุดฟาร์ม")
+				pcall(send, Farm.on and "เริ่มฟาร์ม" or "หยุดฟาร์ม")
 				nextBoard = 0
 			elseif Farm.on then
 				if stateLabel.TextColor3 == C.red and now - lastAlert >= 300 then
 					lastAlert = now
-					send("⚠️ มีปัญหา")
+					pcall(send, "⚠️ มีปัญหา")
 				elseif now - lastReport >= 600 then
 					lastReport = now
-					send("รายงานทุก 10 นาที")
+					pcall(send, "รายงานทุก 10 นาที")
 				end
 			end
 			task.wait(2)
