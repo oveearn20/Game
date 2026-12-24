@@ -843,7 +843,7 @@ local function driveTo(destKey, x, y, z)
 	-- บั๊กเดิม: หา Humanoid จาก seat.Parent (ตัวรถ) ซึ่งไม่มี -> hum เป็น nil ตลอด
 	-- เลยไม่เคยตรวจพบว่าคนลงจากรถแล้ว -> ลากตัวละครกลับไปที่เบาะทุกเฟรมไม่หยุด (ลงบัค ขึ้นกลับไม่ได้)
 	local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-	if not car then
+	if not car or car.Name ~= lp.Name .. "sVehicle" or seat.Name ~= "VehicleSeat" then
 		setStatus("ขึ้นรถก่อน (นั่งที่คนขับ)")
 		return
 	end
@@ -1485,7 +1485,7 @@ local function getInCar(alive)
 		local lost = false -- รถกระเด็นไปไกล ตกแมพ หรือตกน้ำ
 		if car and hrp then
 			local at = car:GetPivot().Position
-			lost = flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.Position.Y) >= 60 or wet(at)
+			lost = car == UI.ghost or flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.Position.Y) >= 60 or wet(at)
 		end
 		if car and hrp and not lost and tries % 4 < 3 then
 			ok = board(car, alive) -- รถยังอยู่ ใช้คันเดิม
@@ -1521,21 +1521,54 @@ local function getInCar(alive)
 	return false
 end
 
+-- นั่งคนขับจริงและเรามีสิทธิ์ขยับรถ (ไม่งั้นรถวิ่งแค่ในจอเรา คนอื่นไม่เห็น)
+local function readyToDrive(alive)
+	task.wait(0.7) -- เผื่อเซิร์ฟเวอร์ดีดออกจากเบาะ
+	if not driverSeated() then return false end
+	if not isnetworkowner then return true end
+	local seat = driverSeat(myCar())
+	local function mine()
+		local ok, owner = pcall(isnetworkowner, seat)
+		return not ok or owner == true
+	end
+	waitFor(mine, 2, alive)
+	if mine() then
+		UI.ownerWorks, UI.noOwner = true, 0
+		return true
+	end
+	UI.noOwner = (UI.noOwner or 0) + 1
+	-- ตัวรันบางตัวเช็กค่านี้ไม่ได้: ถ้าไม่เคยผ่านเลยและลองครบ 3 รอบ ก็ให้ขับไป
+	return not UI.ownerWorks and UI.noOwner >= 3
+end
+
 local function drive(i, alive)
 	local d = DEST[i]
-	for attempt = 1, 4 do
-		Drive.ok = false
-		driveTo(d.key, d.x, d.y, d.z)
-		waitFor(function() return not Drive.busy end, 180, alive)
-		if Drive.busy then token += 1; Drive.busy = false end
-		local car = myCar()
-		local near = car and flat(car:GetPivot().Position, Vector3.new(d.x, d.y, d.z)) < 60
-		if not alive() then return false end
-		if Drive.ok or near then return true end
-		if driverSeated() or attempt == 4 then return false end
-		setStatus("หลุดจากรถ กลับไปหารถ...")
-		task.wait(1.5) -- รอตัวกับรถหยุดกระเด็นก่อน
+	local thrown = 0
+	for attempt = 1, 5 do
 		if not getInCar(alive) then return false end
+		if readyToDrive(alive) then
+			Drive.ok = false
+			driveTo(d.key, d.x, d.y, d.z)
+			waitFor(function() return not Drive.busy end, 180, alive)
+			if Drive.busy then token += 1; Drive.busy = false end
+			if not alive() then return false end
+			task.wait(0.5)
+			local car = myCar()
+			local near = car and flat(car:GetPivot().Position, Vector3.new(d.x, d.y, d.z)) < 60
+			-- ถึงจริงต้องยังนั่งคนขับอยู่ หลุดเบาะแปลว่ารถบัค
+			if (Drive.ok or near) and driverSeated() then return true end
+			if not driverSeated() then
+				thrown += 1
+				setStatus("หลุดจากรถ กลับไปหารถ...")
+				if thrown >= 2 then UI.ghost = car end -- หลุดซ้ำ ถือว่าคันนี้เสีย เบิกใหม่
+				task.wait(1.5)
+			end
+		else
+			setStatus("นั่งรถไม่สมบูรณ์ ลุกแล้วขึ้นใหม่")
+			UI.ghost = attempt >= 2 and myCar() or nil
+			freeBody()
+			task.wait(1)
+		end
 	end
 	return false
 end
