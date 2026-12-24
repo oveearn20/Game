@@ -1430,11 +1430,23 @@ local function spawnCar(alive)
 	for _, c in ipairs(listen) do c:Disconnect() end
 
 	if not myCar() then
+		-- หน้าต่างเบิกรถบอกว่ารถโดนยึด/อยู่พาวด์ไหม
+		UI.pound = false
+		local menu = pg and pg:FindFirstChild("Vehicle Spawner")
+		for _, d in ipairs(menu and menu:GetDescendants() or {}) do
+			if (d:IsA("TextLabel") or d:IsA("TextButton")) and shownGui(d) then
+				local t = d.Text:lower()
+				if t:find("พาว", 1, true) or t:find("pound", 1, true) or t:find("ถูกยึด", 1, true) then UI.pound = true end
+			end
+		end
 		local out = table.concat(report, "\n")
 		pcall(function() writefile("Saimai_Spawn.txt", out) end)
-		pcall(function() setclipboard(out) end)
-		setStatus("เบิกรถไม่ติด (คัดลอกรายงานแล้ว ส่งให้ได้เลย)")
-		task.wait(4)
+		if not UI.spawnCopied then -- คัดลอกครั้งแรกครั้งเดียว ไม่ทับคลิปบอร์ดตลอด
+			UI.spawnCopied = true
+			pcall(function() setclipboard(out) end)
+		end
+		setStatus("เบิกรถไม่ติด จะลองใหม่")
+		task.wait(1)
 		return false
 	end
 	waitFor(driverSeated, 2, alive)
@@ -1456,22 +1468,42 @@ local function board(car, alive)
 	return ok and result == true
 end
 
-local boardFails = 0
+-- ขึ้นรถให้ได้ พลาดก็ลองใหม่เรื่อย ๆ จนกว่าจะได้นั่ง (หรือกดหยุด)
 local function getInCar(alive)
-	if driverSeated() then return true end
-	if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ
-	local car, hrp = myCar(), rootPart()
-	if car and hrp and flat(car:GetPivot().Position, hrp.Position) < 400
-		and math.abs(car:GetPivot().Position.Y - hrp.Position.Y) < 60 then
-		if board(car, alive) then
-			boardFails = 0
+	local tries = 0
+	while alive() and healthy() do
+		if driverSeated() then return true end
+		if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ
+		local car, hrp = myCar(), rootPart()
+		local ok
+		if car and hrp and flat(car:GetPivot().Position, hrp.Position) < 400
+			and math.abs(car:GetPivot().Position.Y - hrp.Position.Y) < 60 then
+			ok = board(car, alive) -- รถยังอยู่ ใช้คันเดิม
+		else
+			local ran, result = pcall(spawnCar, alive)
+			ok = ran and result
+			if not ran then warn("[Saimai] เบิกรถพลาด: " .. tostring(result)) end
+		end
+		if ok or driverSeated() then
+			UI.spawnCopied = false
 			return true
 		end
-		boardFails += 1
-		if boardFails < 3 then return false end -- ยังไม่ทิ้งรถ ให้ลูปวนมาลองใหม่
+		tries += 1
+		local wait = math.min(2 * tries, 15)
+		if UI.pound and not myCar() then
+			setStatus(("รถอยู่พาวด์ ต้องไปพาวด์ก่อน (เช็กใหม่ใน %d วิ)"):format(wait))
+		elseif tries >= 5 and not myCar() then
+			setStatus(("เบิกรถไม่ได้ %d ครั้ง ถ้าไม่มีรถในรายการ ต้องไปพาวด์"):format(tries))
+		else
+			setStatus(("ขึ้นรถไม่สำเร็จ ลองครั้งที่ %d"):format(tries + 1))
+		end
+		backOff(alive, function(v)
+			local hum = humanoid()
+			if hum then hum:Move(v, false) end
+		end)
+		task.wait(wait)
 	end
-	boardFails = 0
-	return alive() and spawnCar(alive)
+	return false
 end
 
 local function drive(i, alive)
@@ -1510,7 +1542,7 @@ local function openShop(alive)
 	end)
 	local function got() return info ~= nil end
 	local prompt, pos, dist = findVending()
-	if prompt and dist > reachOf(prompt) then
+	if prompt and dist > math.max(3, prompt.MaxActivationDistance - 1.5) then
 		walkTo(pos, "ตู้กด", alive, reachOf(prompt))
 		prompt = findVending()
 	end
@@ -1531,6 +1563,42 @@ local function openShop(alive)
 end
 
 local PRICE = { Water = 60, Balt = 20 }
+
+-- ไปตู้ซื้อของแบบเดินตรงรวดเดียว ถึงระยะกดได้ก็หยุดเลย ติดจริงค่อยใช้ตัวหาทาง
+local function goVend(alive)
+	local prompt, pos = findVending()
+	local function inRange()
+		local hrp = rootPart()
+		if not hrp then return false end
+		if prompt and pos then return (pos - hrp.Position).Magnitude <= math.max(3, prompt.MaxActivationDistance - 1.5) end
+		return flat(hrp.Position, VEND_POS) < 3
+	end
+	if inRange() then return true end
+	freeBody()
+	local hum, hrp = humanoid(), rootPart()
+	if hum and hrp and flat(hrp.Position, VEND_POS) < 90 then
+			setStatus("เดินไปตู้กด...")
+			local move, oldSpeed = Vector3.zero, hum.WalkSpeed
+			RunService:BindToRenderStep("SaimaiWalk", Enum.RenderPriority.Input.Value + 1, function()
+				hum.WalkSpeed = CFG.walkSpeed
+				hum:Move(move, false)
+			end)
+			local began, best, bestAt = os.clock(), math.huge, os.clock()
+			while alive() and hrp.Parent and os.clock() - began < 12 and not inRange() do
+				local off = Vector3.new(VEND_POS.X - hrp.Position.X, 0, VEND_POS.Z - hrp.Position.Z)
+				if off.Magnitude < 1.5 then break end
+				if off.Magnitude < best - 0.5 then best, bestAt = off.Magnitude, os.clock() end
+				if os.clock() - bestAt > 0.8 then break end -- ติด ปล่อยให้ตัวหาทางจัดการ
+				move = off.Unit
+				task.wait()
+			end
+			RunService:UnbindFromRenderStep("SaimaiWalk")
+			hum:Move(Vector3.zero, false)
+			hum.WalkSpeed = oldSpeed
+			if inRange() or flat(hrp.Position, VEND_POS) < 3 then return true end
+	end
+	return walkTo(VEND_POS, "ตู้กด", alive, 3)
+end
 
 do -- จำรหัสร้านทุกครั้งที่ตู้เปิด (ไม่ว่าใครเป็นคนกด)
 	local opened = remoteAt("SaimaiVending", "Open")
@@ -1616,7 +1684,7 @@ local function buySupplies(alive)
 
 		if not (shopOpen() and UI.receipt) then
 			closeShop(alive)
-			if not walkTo(VEND_POS, "ตู้กด", alive, 3) then
+			if not goVend(alive) then
 				problem = "เดินไปตู้ไม่ถึง"
 			else
 				UI.receipt = nil
@@ -1696,12 +1764,20 @@ local function sellAll()
 		for _ = 1, 3 do
 			local quote = type(res) == "table" and not res.ok and res.quote
 			if not (quote and quote.token) then break end
-			task.wait(1)
+			task.wait(0.6)
 			res = r:InvokeServer("sellAll", "fish", nil, quote.token)
 		end
 	end)
 	local function msg(v) return type(v) == "table" and tostring(v.msg) or tostring(v) end
 	local done = ok and type(res) == "table" and res.ok == true
+	if not done and before > 0 then
+		task.wait(0.5)
+		if fishCount() == 0 then
+			UI.sellWhy = "ขายแล้ว"
+			setStatus(UI.sellWhy)
+			return true
+		end
+	end
 	if done then
 		local text = tostring(res.msg):gsub(",", "")
 		STATS.earned += tonumber(text:match("฿%s*(%d+)") or text:match("ได้รับเงิน%D-(%d+)")) or 0
