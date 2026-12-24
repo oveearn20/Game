@@ -1685,17 +1685,34 @@ end
 
 local function sellAll()
 	local r = RS:FindFirstChild("SaimaiFarmSell")
-	if not r then return false end
-	local ok, res = pcall(function()
-		r:InvokeServer("open")
-		return r:InvokeServer("sellAll", "fish", nil, nil)
+	local hrp = rootPart()
+	local before, away = fishCount(), hrp and math.floor(flat(hrp.Position, SELL_POS)) or -1
+	local opened, res
+	local ok, err = pcall(function()
+		opened = r:InvokeServer("open")
+		task.wait(0.5) -- ให้เซิร์ฟเวอร์เปิดร้านก่อนค่อยสั่งขาย
+		res = r:InvokeServer("sellAll", "fish", nil, nil)
+		-- เกมให้ยืนยันอีกที: ครั้งแรกได้ใบเสนอราคา ต้องส่งรหัสกลับไปถึงจะขายจริง
+		for _ = 1, 3 do
+			local quote = type(res) == "table" and not res.ok and res.quote
+			if not (quote and quote.token) then break end
+			task.wait(1)
+			res = r:InvokeServer("sellAll", "fish", nil, quote.token)
+		end
 	end)
-	if ok and type(res) == "table" then
-		STATS.earned += tonumber(tostring(res.msg):gsub(",", ""):match("ได้รับเงิน%D-(%d+)")) or 0
-		setStatus(tostring(res.msg))
-		return res.ok == true
+	local function msg(v) return type(v) == "table" and tostring(v.msg) or tostring(v) end
+	local done = ok and type(res) == "table" and res.ok == true
+	if done then
+		local text = tostring(res.msg):gsub(",", "")
+		STATS.earned += tonumber(text:match("฿%s*(%d+)") or text:match("ได้รับเงิน%D-(%d+)")) or 0
+		UI.sellWhy = msg(res)
+	else
+		UI.sellWhy = ("ขายไม่ได้ (ห่าง %d ปลา %d) เปิดร้าน: %s | ขาย: %s"):format(away, before,
+			msg(opened), ok and msg(res) or tostring(err))
 	end
-	return false
+	pcall(function() writefile("Saimai_Sell.txt", UI.sellWhy) end)
+	setStatus(UI.sellWhy)
+	return done
 end
 
 -- กินเมื่อความหิวต่ำกว่าที่ตั้ง กินต่อจนเต็ม 100
@@ -1812,7 +1829,10 @@ local function sellTrip(alive)
 			setStatus("ขายไม่ผ่าน ขยับเข้าใกล้แล้วลองใหม่")
 			task.wait(2)
 			hop(SELL_POS, alive)
-			if not sellAll() then setStatus("ยังขายไม่ได้ จะขายรอบหน้า") end
+			if not sellAll() then
+				setStatus(UI.sellWhy)
+				task.wait(5) -- ค้างข้อความไว้ให้อ่าน/แคปได้
+			end
 		end
 	end
 	STATS.step = "ซื้อของ"
@@ -2091,6 +2111,10 @@ for _, d in ipairs(DEST) do
 	refreshRecordBtn(d.key)
 	rb.Activated:Connect(function() Farm.stop(); toggleRecording(d.key) end)
 end
+setRow("💵 เทสขายตรงนี้").Activated:Connect(function()
+	sellAll()
+	pcall(function() setclipboard(UI.sellWhy) end)
+end)
 setRow("จำทิศหันหน้าตกปลา").Activated:Connect(saveFacing)
 setRow("🗑 ล้างจุดกดที่จำไว้").Activated:Connect(function() UI.forget() end)
 local teachBtn = setRow("👆 จำจุดกด (กดเอง 1 รอบ)")
