@@ -129,9 +129,14 @@ if env.SaimaiStop then pcall(env.SaimaiStop) end -- ปิดตัวเก่�
 if env.AutoFishStop then pcall(env.AutoFishStop) end
 
 local CFG_FILE = "Saimai_Config.json"
-local CFG = { carSpeed = 250, walkSpeed = 28, eatAt = 50, spot = 1 }
+-- ค่าเริ่มต้น ปรับแล้วจะจำไว้ในไฟล์ ใช้ต่อรอบหน้า
+local CFG = { carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
+	winX = 70, winY = -165, bubX = 14, bubY = -25, mini = false, ver = 2 }
 pcall(function()
-	for k, v in pairs(HttpService:JSONDecode(readfile(CFG_FILE))) do
+	local saved = HttpService:JSONDecode(readfile(CFG_FILE))
+	-- ไฟล์จากรุ่นเก่า: ใช้ค่าเริ่มต้นใหม่ของ ขับรถ / วิ่ง / อาหาร
+	if saved.ver ~= CFG.ver then saved.carSpeed, saved.walkSpeed, saved.eatAt, saved.ver = nil, nil, nil, nil end
+	for k, v in pairs(saved) do
 		if CFG[k] ~= nil and type(v) == type(CFG[k]) then CFG[k] = v end
 	end
 end)
@@ -814,7 +819,7 @@ end
 
 -- ====== ดึงรถด้วย CFrame (ให้เหมือนขับจริง) ======
 local token = 0
-local flipFront = false -- ถ้ารถวิ่งถอยหลัง ให้กดปุ่ม "สลับหัวรถ"
+local flipFront = CFG.flip -- ถ้ารถวิ่งถอยหลัง ให้กดปุ่ม "สลับหัวรถ"
 
 local Drive = { busy = false }
 local Farm = { on = false, run = 0 }
@@ -1831,6 +1836,7 @@ function Farm.start()
 	task.spawn(eatLoop, alive)
 	task.spawn(function()
 		local fails = 0
+		local fished = false -- เริ่มตกในรอบนี้แล้วหรือยัง ตกแล้วจะไม่เช็กปลาค้างอีก
 		while alive() do
 			UI.error = nil
 			local ok, err = pcall(function()
@@ -1838,11 +1844,19 @@ function Farm.start()
 					Fish.stop()
 					setStatus("รอตัวละครเกิดใหม่...")
 					task.wait(2)
+				elseif bag("Balt") > 0 and not fished and fishCount() >= 30 then
+					STATS.step = "ปลาค้าง " .. fishCount() .. " ตัว ไปขายก่อน"
+					setStatus(STATS.step)
+					local done, why = sellTrip(alive)
+					if not done then error(why, 0) end
+					fished = true -- ขายรอบนี้แล้ว ถ้าขายไม่ผ่านก็ไม่วนซ้ำ ไปฟามต่อ
+					fails = 0
 				elseif bag("Balt") > 0 then
 					applyNear()
 					STATS.step = atSpot(1.5) and "ตกปลา" or "ไปจุดตกปลา"
 					if atSpot(1.5) then
 						fails = 0
+						fished = true
 						fishSession(alive)
 					elseif not goToSpot(alive) then
 						error("ไปจุดตกปลาไม่ได้", 0)
@@ -1851,6 +1865,7 @@ function Farm.start()
 					STATS.step = fishCount() > 0 and "เหยื่อหมด ไปขาย" or "เหยื่อหมด ไปซื้อ"
 					local done, why = sellTrip(alive)
 					if not done then error(why, 0) end
+					fished = false -- จบรอบ รอบใหม่เช็กปลาค้างได้อีก
 					fails = 0
 				end
 			end)
@@ -1924,7 +1939,7 @@ local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButt
 local function isMove(i) return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch end
 
 local conns = {}
-local function draggable(handle, target, onTap)
+local function draggable(handle, target, onTap, onMoved)
 	local start, origin, moved
 	handle.InputBegan:Connect(function(i)
 		if not isPress(i) then return end
@@ -1935,6 +1950,7 @@ local function draggable(handle, target, onTap)
 				c:Disconnect()
 				start = nil
 				if onTap and not moved then onTap() end
+				if onMoved and moved then onMoved(target.Position) end
 			end
 		end)
 	end)
@@ -1949,7 +1965,7 @@ end
 
 local gui = make("ScreenGui", { Name = "SaimaiAutoDrive", ResetOnSpawn = false }, parent)
 local W, H = 320, 330
-local main = make("Frame", { Size = UDim2.fromOffset(W, H), Position = UDim2.new(0, 70, 0.5, -H / 2),
+local main = make("Frame", { Size = UDim2.fromOffset(W, H), Position = UDim2.new(0, CFG.winX, 0.5, CFG.winY),
 	BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true }, gui)
 round(main, 16)
 stroke(main, C.teal)
@@ -1961,14 +1977,20 @@ text(header, "🌊 Saimai Tide Farm", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(
 local minBtn = button(header, "–", UDim2.fromOffset(28, 26), UDim2.new(1, -68, 0, 7), C.bg)
 local closeBtn = button(header, "✕", UDim2.fromOffset(28, 26), UDim2.new(1, -36, 0, 7), C.red)
 
-local bubble = button(gui, "🎣", UDim2.fromOffset(50, 50), UDim2.new(0, 14, 0.5, -25), C.bg)
+local bubble = button(gui, "🎣", UDim2.fromOffset(50, 50), UDim2.new(0, CFG.bubX, 0.5, CFG.bubY), C.bg)
 round(bubble, 25)
 stroke(bubble, C.teal)
 bubble.TextSize = 24
 bubble.Visible = false
-draggable(header, main)
-draggable(bubble, bubble, function() bubble.Visible = false; main.Visible = true end)
-minBtn.Activated:Connect(function() main.Visible = false; bubble.Visible = true end)
+local function setMini(on)
+	main.Visible, bubble.Visible = not on, on
+	CFG.mini = on
+	saveCfg()
+end
+draggable(header, main, nil, function(at) CFG.winX, CFG.winY = at.X.Offset, at.Y.Offset; saveCfg() end)
+draggable(bubble, bubble, function() setMini(false) end, function(at) CFG.bubX, CFG.bubY = at.X.Offset, at.Y.Offset; saveCfg() end)
+minBtn.Activated:Connect(function() setMini(true) end)
+main.Visible, bubble.Visible = not CFG.mini, CFG.mini
 
 local tabFarm = button(main, "ฟาร์ม", UDim2.fromOffset(148, 26), UDim2.fromOffset(10, 46), C.blue)
 local tabSet = button(main, "ตั้งค่าเส้นทาง", UDim2.fromOffset(148, 26), UDim2.fromOffset(162, 46))
@@ -2076,9 +2098,11 @@ teachBtn.Activated:Connect(function()
 	Farm.stop()
 	teachBtn.Text = UI.teach() and "■ หยุดจำจุดกด" or "👆 จำจุดกด (กดเอง 1 รอบ)"
 end)
-local flipBtn = setRow("หัวรถ: ปกติ")
+local flipBtn = setRow(flipFront and "หัวรถ: กลับด้าน" or "หัวรถ: ปกติ")
 flipBtn.Activated:Connect(function()
 	flipFront = not flipFront
+	CFG.flip = flipFront
+	saveCfg()
 	flipBtn.Text = flipFront and "หัวรถ: กลับด้าน" or "หัวรถ: ปกติ"
 end)
 
