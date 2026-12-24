@@ -1521,24 +1521,10 @@ local function getInCar(alive)
 	return false
 end
 
--- นั่งคนขับจริงและเรามีสิทธิ์ขยับรถ (ไม่งั้นรถวิ่งแค่ในจอเรา คนอื่นไม่เห็น)
+-- นั่งคนขับแล้วต้องไม่โดนดีดออกก่อนค่อยขับ
 local function readyToDrive(alive)
-	task.wait(0.7) -- เผื่อเซิร์ฟเวอร์ดีดออกจากเบาะ
-	if not driverSeated() then return false end
-	if not isnetworkowner then return true end
-	local seat = driverSeat(myCar())
-	local function mine()
-		local ok, owner = pcall(isnetworkowner, seat)
-		return not ok or owner == true
-	end
-	waitFor(mine, 2, alive)
-	if mine() then
-		UI.ownerWorks, UI.noOwner = true, 0
-		return true
-	end
-	UI.noOwner = (UI.noOwner or 0) + 1
-	-- ตัวรันบางตัวเช็กค่านี้ไม่ได้: ถ้าไม่เคยผ่านเลยและลองครบ 3 รอบ ก็ให้ขับไป
-	return not UI.ownerWorks and UI.noOwner >= 3
+	task.wait(0.5)
+	return alive() and driverSeated()
 end
 
 local function drive(i, alive)
@@ -1564,9 +1550,7 @@ local function drive(i, alive)
 				task.wait(1.5)
 			end
 		else
-			setStatus("นั่งรถไม่สมบูรณ์ ลุกแล้วขึ้นใหม่")
-			UI.ghost = attempt >= 2 and myCar() or nil
-			freeBody()
+			setStatus("โดนดีดออกจากเบาะ ขึ้นใหม่")
 			task.wait(1)
 		end
 	end
