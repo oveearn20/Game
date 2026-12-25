@@ -246,7 +246,52 @@ local SELL_POS = Vector3.new(4688, 637, -331) -- หน้าเคาน์เ�
 local VEND_POS = Vector3.new(4653.3, 637.2, -367.1) -- ตู้กด
 local CAR_SLOT = "Car:1" -- ถ้าเบิกผิดคันให้เปลี่ยนเป็น "Car:2"
 local SPOTS = { "ปลา" }
-local STATS = { trips = 0, earned = 0 }
+local STATS = { trips = 0, earned = 0, sales = 0, marks = {}, roundFish = 0 }
+-- ====== จับเวลารอบตกปลา: ทุก 10 ตัวใช้กี่นาที และสรุปตอนขาย ======
+STATS.cycleFrom = os.clock()
+function STATS.startRound() STATS.fishFrom = STATS.fishFrom or os.clock() end
+function STATS.catch()
+	STATS.startRound()
+	STATS.roundFish += 1
+	STATS.lastCatch = os.clock()
+	if STATS.roundFish % 10 == 0 and STATS.roundFish <= 120 then
+		table.insert(STATS.marks, { STATS.roundFish, (STATS.lastCatch - STATS.fishFrom) / 60 })
+	end
+end
+function STATS.markText(price, over) -- price = บาทเฉลี่ยต่อตัว, over = นาทีที่เสียกับการเดินทาง/ขาย/ซื้อ
+	local out = {}
+	for _, m in ipairs(STATS.marks) do
+		local line = ("%d ตัว · %.1f นาที"):format(m[1], m[2])
+		if price then line = line .. (" · ~%d บ./นาที"):format(math.floor(m[1] * price / math.max(m[2] + over, 0.1))) end
+		out[#out + 1] = line
+	end
+	return table.concat(out, "\n")
+end
+function STATS.sale(amount, count)
+	local now = os.clock()
+	local total = (now - STATS.cycleFrom) / 60
+	local fishing = STATS.fishFrom and (STATS.lastCatch or now) - STATS.fishFrom or 0
+	fishing = fishing / 60
+	local over = math.max(total - fishing, 0)
+	STATS.sales += 1
+	local price = count > 0 and amount > 0 and amount / count or nil
+	STATS.note = ("💰 ขายรอบนี้ได้ %d บาท (%d ตัว)\n⏱ ทั้งรอบ %.1f นาที = ตกปลา %.1f + เดินทาง/ขาย %.1f"):format(
+		amount, count, total, fishing, over)
+	if #STATS.marks > 0 then
+		STATS.note = STATS.note .. "\n\n**เวลาตกปลาสะสม** (บ./นาที = ถ้าขายที่จำนวนนั้น)\n" .. STATS.markText(price, over)
+	end
+	STATS.cycleFrom, STATS.fishFrom, STATS.lastCatch, STATS.roundFish, STATS.marks = now, nil, nil, 0, {}
+end
+function STATS.moneyLine() -- ยังไม่ได้ขายก็ไม่ต้องโชว์ยอดขาย
+	if STATS.sales == 0 then return "" end
+	return ("\n💰 ขายได้รวม %d บาท (%d รอบ)"):format(STATS.earned, STATS.sales)
+end
+function STATS.roundLine()
+	if not STATS.fishFrom then return "" end
+	local t = ("\n🎣 รอบนี้ %d ตัว · %.1f นาที"):format(STATS.roundFish, (os.clock() - STATS.fishFrom) / 60)
+	if #STATS.marks > 0 then t = t .. "\n" .. STATS.markText() end
+	return t
+end
 
 local function bag(id) return tonumber(lp:GetAttribute("SaimaiBagItem_" .. id)) or 0 end
 local function hunger() return tonumber(lp:GetAttribute("SaimaiHunger")) or 100 end
@@ -344,6 +389,7 @@ do
 				Fish.last = os.clock()
 				if data.success then
 					Fish.got += 1
+					STATS.catch()
 					Fish.dry = 0
 					setStatus("ได้ปลา ✔")
 				else
@@ -2218,6 +2264,7 @@ local function sellAll()
 	if not done and before > 0 then
 		task.wait(0.5)
 		if fishCount() == 0 then
+			STATS.sale(0, before) -- ไม่รู้ยอดเงิน แต่ปิดรอบจับเวลา
 			UI.sellWhy = "ขายแล้ว"
 			setStatus(UI.sellWhy)
 			return true
@@ -2225,7 +2272,9 @@ local function sellAll()
 	end
 	if done then
 		local text = tostring(res.msg):gsub(",", "")
-		STATS.earned += tonumber(text:match("฿%s*(%d+)") or text:match("ได้รับเงิน%D-(%d+)")) or 0
+		local amount = tonumber(text:match("฿%s*(%d+)") or text:match("ได้รับเงิน%D-(%d+)")) or 0
+		STATS.earned += amount
+		STATS.sale(amount, before)
 		UI.sellWhy = msg(res)
 	else
 		UI.sellWhy = ("ขายไม่ได้ (ห่าง %d ปลา %d) เปิดร้าน: %s | ขาย: %s"):format(away, before,
@@ -2315,6 +2364,7 @@ local function fishSession(alive)
 		STATS.weAnchored, STATS.holdUntil = true, os.clock() + 2
 	end
 	Fish.alive = os.clock()
+	STATS.startRound()
 	Fish.start()
 	local lastBag, bagAt = fishCount() * 1000 + bag("Balt"), os.clock()
 	while alive() and healthy() and bag("Balt") > 0 and fishCount() < 120 do
@@ -2980,8 +3030,8 @@ task.spawn(function()
 		tick += 1
 		if tick % 10 == 0 then pcall(checkDisconnect) end
 		if tick % 20 == 0 then pcall(UI.notePads) end
-		pcall(function() statLabel.Text = ((Farm.on and STATS.step and ("▶ " .. STATS.step .. "  ·  ปลาในกระเป๋า " .. fishCount() .. "\n") or "") .. "🐟 ได้ %d  หลุด %d   🔁 ขาย %d รอบ\n💰 %d บาท   ⏱ %02d:%02d\nเหยื่อ %d   💧 %d   🍚 %d%%"):format(
-			Fish.got, Fish.lost, STATS.trips, STATS.earned, elapsed // 3600, elapsed % 3600 // 60,
+		pcall(function() statLabel.Text = ((Farm.on and STATS.step and ("▶ " .. STATS.step .. "  ·  ปลาในกระเป๋า " .. fishCount() .. "\n") or "") .. "🐟 ได้ %d  หลุด %d%s\n⏱ %02d:%02d\nเหยื่อ %d   💧 %d   🍚 %d%%"):format(
+			Fish.got, Fish.lost, STATS.moneyLine(), elapsed // 3600, elapsed % 3600 // 60,
 			bag("Balt"), bag("Water"), hunger()) end)
 
 		task.wait(0.5)
@@ -3006,7 +3056,7 @@ end)
 		return u:match("^https://discord%.com/api/webhooks/%d+/[%w%-_]+$") ~= nil
 			or u:match("^https://discordapp%.com/api/webhooks/%d+/[%w%-_]+$") ~= nil
 	end
-	local function send(title)
+	local function send(title, text)
 		if not (share and http and valid(url)) then return false end
 		local red = stateLabel.TextColor3 == C.red
 		local body = HttpService:JSONEncode({
@@ -3014,8 +3064,8 @@ end)
 			embeds = { {
 				title = title,
 				color = red and 0xF45C6E or 0x4ADE80,
-				description = ("**%s** (ID %d)\n%s\n💰 ได้เงิน %d บาท\n🐟 ได้ปลา %d  หลุด %d\n🔁 ขาย %d รอบ\n⏱ %02d:%02d ชม.\nเหยื่อ %d  น้ำ %d  หิว %d%%\n🏦 เงินธนาคาร %s\n🛡 Anti AFK %s · <t:%d:T>"):format(
-					lp.Name, lp.UserId, stateLabel.Text, STATS.earned, Fish.got, Fish.lost, STATS.trips,
+				description = text and ("**%s** (ID %d)\n%s"):format(lp.Name, lp.UserId, text) or ("**%s** (ID %d)\n%s%s\n🐟 ได้ปลา %d  หลุด %d%s\n⏱ %02d:%02d ชม.\nเหยื่อ %d  น้ำ %d  หิว %d%%\n🏦 เงินธนาคาร %s\n🛡 Anti AFK %s · <t:%d:T>"):format(
+					lp.Name, lp.UserId, stateLabel.Text, STATS.moneyLine(), Fish.got, Fish.lost, STATS.roundLine(),
 					elapsed // 3600, elapsed % 3600 // 60, bag("Balt"), bag("Water"), hunger(),
 					UI.bank and tostring(UI.bank) or "ยังไม่ทราบ", afkOk and "ทำงาน" or "ใช้ไม่ได้", os.time()),
 			} },
@@ -3233,8 +3283,8 @@ end)
 		local body = { allowed_mentions = { parse = {} }, embeds = { {
 			title = (bad and "🔴 ไม่ทำงาน · " or "🟢 กำลังทำงาน · ") .. lp.Name,
 			color = bad and 0xED4245 or 0x57F287,
-			description = ("%s\n🎒 ปลา %d  🪱 %d  💧 %d  🍚 %d%%\n💰 %d บาท  🔁 ขาย %d รอบ\nอัปเดต <t:%d:R>"):format(
-				why, fishCount(), bag("Balt"), bag("Water"), hunger(), STATS.earned, STATS.trips, os.time()),
+			description = ("%s\n🎒 ปลา %d  🪱 %d  💧 %d  🍚 %d%%%s\nอัปเดต <t:%d:R>"):format(
+				why, fishCount(), bag("Balt"), bag("Water"), hunger(), STATS.moneyLine(), os.time()),
 		} } }
 		if cardId ~= "" then
 			if call("PATCH", url .. "/messages/" .. cardId, body) then return end
@@ -3275,6 +3325,12 @@ end)
 					warned = true
 					setStatus("อัปเดตกระดาน Discord ไม่ได้ (" .. lastCode .. ")")
 				end
+			end
+			if STATS.note then -- ขายเสร็จ ส่งสรุปรอบทันที
+				local note = STATS.note
+				STATS.note = nil
+				pcall(send, "ขายได้แล้ว", note)
+				task.wait(1)
 			end
 			if running() ~= wasOn then
 				wasOn, lastReport = running(), now
