@@ -2325,6 +2325,27 @@ local function buySupplies(alive)
 	return false
 end
 
+-- จุดยืนติด NPC รับซื้อ: หา NPC จริงแถวจุดขาย แล้วยืนห่าง 4 หน่วย
+function STATS.npcSpot()
+	local best, dist = nil, 25
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("Humanoid") then
+			local model = d.Parent
+			local root = model and model:FindFirstChild("HumanoidRootPart")
+			if root and model ~= lp.Character and not game:GetService("Players"):GetPlayerFromCharacter(model)
+				and (root.Position - SELL_POS).Magnitude < dist then
+				best, dist = root.Position, (root.Position - SELL_POS).Magnitude
+			end
+		end
+	end
+	if not best then -- ไม่เจอ NPC ขยับไปทางที่ผู้เล่นหันตอนขาย 3 หน่วย
+		return Vector3.new(4703.3, SELL_POS.Y, -317.8), false
+	end
+	local off = Vector3.new(SELL_POS.X - best.X, 0, SELL_POS.Z - best.Z)
+	off = off.Magnitude > 0.5 and off.Unit or Vector3.new(0, 0, -1)
+	return Vector3.new(best.X + off.X * 4, SELL_POS.Y, best.Z + off.Z * 4), true
+end
+
 local function sellAll()
 	local r = RS:FindFirstChild("SaimaiFarmSell")
 	local hrp = rootPart()
@@ -2513,15 +2534,34 @@ local function sellTrip(alive, sell) -- sell=false คือไปซื้อ�
 		if seated() then return false, "เก็บรถไม่สำเร็จ" end
 		carLocked = false
 	end
+	-- เดินมาเองโดยรถยังจอดค้างแถวจุดเก็บ (เช่นหลุดจากรถก่อนเก็บ) เก็บให้เรียบร้อย
+	car = myCar()
+	if car and not seated() and flat(car:GetPivot().Position, Vector3.new(DEST[2].x, DEST[2].y, DEST[2].z)) < 80 then
+		storeVehicle(car)
+	end
 	-- เช็กกระเป๋าอีกรอบตรงจุดนี้: มีปลาค่อยไปขาย ไม่มีก็ไปซื้อเลย
 	if sell and fishCount() > 0 then
 		STATS.step = "ขายปลา"
-		if not STATS.again(alive, function() return walkTo(SELL_POS, "เคาน์เตอร์ขาย", alive, 2) end) then return false, "เดินไปขายไม่ถึง" end
+		local spot, found = STATS.npcSpot()
+		if not STATS.again(alive, function()
+			-- เข้าใกล้ NPC ไม่ได้ (โดนเคาน์เตอร์บัง) ใช้จุดที่เคยขายผ่าน
+			return walkTo(spot, found and "NPC รับซื้อ" or "จุดขาย", alive, 2) or walkTo(SELL_POS, "เคาน์เตอร์ขาย", alive, 2)
+		end) then return false, "เดินไปขายไม่ถึง" end
 		if not sellAll() and fishCount() > 0 then
-			setStatus("ขายไม่ผ่าน ขยับเข้าใกล้แล้วลองใหม่")
-			task.wait(2)
-			hop(SELL_POS, alive)
-			if not sellAll() then
+			-- ขายไม่ผ่าน: กระโดด แล้วเดินเข้าใกล้จากหลายด้าน ลองขายทุกจุด
+			local sold = false
+			for n, p in ipairs({ SELL_POS, spot, SELL_POS + Vector3.new(-4, 0, 0), SELL_POS + Vector3.new(4, 0, 0),
+				SELL_POS + Vector3.new(0, 0, 3) }) do
+				if not alive() then return false, "หยุด" end
+				setStatus(("ขายไม่ผ่าน เข้าใกล้ใหม่ %d/5"):format(n))
+				task.wait(1)
+				local hum = humanoid()
+				if hum then hum.Jump = true end
+				task.wait(0.5)
+				walkTo(p, "จุดขาย", alive, 1.5)
+				if sellAll() or fishCount() == 0 then sold = true break end
+			end
+			if not sold then
 				setStatus(UI.sellWhy)
 				task.wait(5) -- ค้างข้อความไว้ให้อ่าน/แคปได้
 				-- กระเป๋าเต็มแล้วยังขายไม่ได้: อยู่ลองต่อที่ร้าน ไม่ขับกลับไปมาเปล่า ๆ
@@ -2597,8 +2637,8 @@ function Farm.start()
 						error("ไปจุดตกปลาไม่ได้", 0)
 					end
 				else
-					STATS.step = "เหยื่อหมด ไปซื้อ"
-					local done, why = sellTrip(alive, false)
+					STATS.step = "เหยื่อหมด ไปขายและซื้อ"
+					local done, why = sellTrip(alive, true) -- ถึงร้านแล้วขายด้วยเลย ไม่ต้องมาอีกรอบ
 					-- เงินไม่พอซื้อเหยื่อ ต้องขายปลาก่อน ไม่งั้นติดอยู่ตรงนี้
 					if not done and UI.problem == "เงินในธนาคารไม่พอ" and fishCount() > 0 then
 						done, why = sellTrip(alive, true)
