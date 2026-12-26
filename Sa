@@ -667,7 +667,12 @@ do
 	function Fish.cast()
 		castAt, Fish.last, acked, ended = os.clock(), os.clock(), false, false
 		setStatus("เหวี่ยงเบ็ด...")
-		if request then task.spawn(function() pcall(function() request:InvokeServer("fishCast") end) end) end
+		if request then
+			task.spawn(function()
+				local ok, res = pcall(function() return request:InvokeServer("fishCast") end)
+				if ok and type(res) == "table" and res.ok == false then Fish.why = tostring(res.msg or "เกมไม่ให้เหวี่ยง") end
+			end)
+		end
 	end
 
 	if push then
@@ -679,7 +684,7 @@ do
 				ended = kind == "fishGameEnd"
 			end
 			if kind == "fishCast" then
-				acked, Fish.last = true, os.clock()
+				acked, Fish.last, Fish.ackAt, Fish.why = true, os.clock(), os.clock(), nil
 				setStatus("รอปลากินเบ็ด...")
 			elseif kind == "fishAuto" then
 				Fish.last = os.clock()
@@ -1408,23 +1413,48 @@ do
 		end
 		return false
 	end
-	local turn = 0
-	function nextSpot() -- ตกไม่ขึ้นหลายรอบ ลองจุดข้าง ๆ วนไป
-		STATS.here = nil
-		local order = { 4, -4, 8, -8, 0 }
-		local side = waterDir and Vector3.new(-waterDir.Z, 0, waterDir.X)
-		if not side then return end
-		local origin = STAND_POS - side * shift
-		local y = groundY(origin)
-		for _ = 1, #order do
-			turn = turn % #order + 1
-			local c = origin + side * order[turn]
-			local gy = groundY(c)
-			if order[turn] ~= shift and not taken(c) and (order[turn] == 0 or (y and gy and math.abs(gy - y) < 1.5)) then
-				shift = order[turn]
-				return
-			end
+	-- ตกไม่ติด: ขยับไปจุดถัดไปที่ใกล้ที่สุดและยังไม่เคยลอง ไล่ไปตามริมน้ำทีละ 5 หน่วย จนกว่าจะตกได้
+	local depth, tried = 0, {}
+	local function waterAhead(pos) -- มีน้ำข้างหน้าในระยะเหวี่ยง (เกมให้ 2-16 หน่วย)
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.FilterDescendantsInstances = { lp.Character }
+		rp.IgnoreWater = false
+		for d = 2, 16, 2 do
+			local hit = workspace:Raycast(pos + waterDir * d + Vector3.new(0, 10, 0), Vector3.new(0, -60, 0), rp)
+			local name = hit and hit.Instance.Name:lower() or ""
+			if hit and (hit.Material == Enum.Material.Water or name:find("water") or name:find("น้ำ")) then return true end
 		end
+		return false
+	end
+	function nextSpot()
+		STATS.here = nil
+		if not waterDir then return false end
+		if (Fish.dry or 0) <= 1 then table.clear(tried) end -- เพิ่งเริ่มตกไม่ติดรอบใหม่
+		local side = Vector3.new(-waterDir.Z, 0, waterDir.X)
+		local way = lp.UserId % 2 == 0 and 1 or -1 -- สองไอดีไล่คนละฝั่ง
+		tried[depth .. ":" .. shift] = true
+		for _ = 1, 4 do
+			local origin = STATS.fishBase + waterDir * depth
+			local y, best = groundY(origin), nil
+			local needWater = waterAhead(origin)
+			for o = -30, 30, 5 do
+				local c = origin + side * o
+				local gy = groundY(c)
+				if not tried[depth .. ":" .. o] and not taken(c) and STATS.inZone(c) ~= false
+					and gy and (not y or math.abs(gy - y) < 2) and (not needWater or waterAhead(c)) then
+					local cost = math.abs(o - shift) - (o * way > 0 and 0.5 or 0)
+					if not best or cost < best.cost then best = { cost = cost, o = o } end
+				end
+			end
+			if best then
+				shift = best.o
+				return true
+			end
+			depth = depth == 0 and -3 or depth == -3 and 2 or 0 -- ครบทั้งแนวแล้ว ถอย/เข้าใกล้น้ำแล้วไล่ใหม่
+			if depth == 0 then table.clear(tried) end
+		end
+		return false
 	end
 	function applyNear()
 		local point
@@ -1436,7 +1466,8 @@ do
 		waterDir = faceDir or waterDir or findWaterDir(point or base)
 		if not waterDir then return end
 		local near = (tonumber(CFG.near) or 2) - (point and 2 or 0)
-		local spot = (point or base) + waterDir * near
+		STATS.fishBase = (point or base) + waterDir * near
+		local spot = STATS.fishBase + waterDir * depth
 		local side = Vector3.new(-waterDir.Z, 0, waterDir.X) -- แนวขนานริมน้ำ
 		if STATS.here then -- จุดที่เคยยืนตกได้ ใช้ต่อ ถ้ายังไม่มีคนมายืน
 			if not taken(STATS.here) then STAND_POS = STATS.here return end
@@ -2809,16 +2840,6 @@ function STATS.climb(alive)
 	task.wait(0.5)
 end
 
--- ไปให้ถึงจุดตกปลา จากที่ไหนก็ได้
-local function resetToSpot(alive)
-	STATS.wake()
-	noclip(false)
-	applyNear() -- มีคนยืนจุดเรา ย้ายจุดก่อน ไม่แย่ง
-	STATS.climb(alive)
-	if faceDir then walkTo(STAND_POS - faceDir * 5, "ด้านหลังจุดตก", alive, 2) end
-	return walkTo(STAND_POS, "จุดตกปลา", alive, 2)
-end
-
 local function goToSpot(alive)
 	STATS.wake()
 	applyNear()
@@ -2859,21 +2880,25 @@ local function fishSession(alive)
 		STATS.weAnchored, STATS.holdUntil = true, os.clock() + 2
 	end
 	Fish.alive = os.clock()
+	local began = os.clock()
 	STATS.startRound()
 	Fish.start()
 	local lastBag, bagAt = fishCount() * 1000 + bag("Balt"), os.clock()
 	while alive() and healthy() and bag("Balt") > 0 and fishCount() < 120 do
-		if os.clock() - Fish.alive > 10 then
+		-- เหวี่ยง 2 ครั้งเกมไม่ตอบ (6 วิ) หรือเงียบไป 10 วิ = จุดนี้ตกไม่ติด ขยับไปจุดถัดไปเรื่อย ๆ จนกว่าจะได้
+		local cold = (Fish.ackAt or 0) < began and os.clock() - began > 6.5
+		if cold or os.clock() - Fish.alive > 10 then
 			Fish.dry = (Fish.dry or 0) + 1
-			setStatus(("ไม่ตกปลาเกิน 10 วิ รีเซ็ตจุด (%d)"):format(Fish.dry))
-			if Fish.dry % 3 == 0 then -- จุดนี้ตกไม่ขึ้น 3 รอบติด ย้ายไปข้าง ๆ
-				nextSpot()
-				applyNear()
-			end
+			local why = Fish.why
 			Fish.reelIn()
 			Fish.stop()
 			if hold and hold.Parent then hold.Anchored = false end
-			resetToSpot(alive)
+			STATS.wake()
+			nextSpot()
+			applyNear()
+			setStatus(("ตกไม่ติด ขยับจุดที่ %d%s"):format(Fish.dry, why and " · " .. why or ""))
+			STATS.climb(alive)
+			walkTo(STAND_POS, ("จุดตกใหม่ (ครั้งที่ %d%s)"):format(Fish.dry, why and " · " .. why or ""), alive, 1.5)
 			return
 		end
 		-- ปลาชนิดที่ตกได้เต็มแล้ว: ปลาไม่เพิ่ม เหยื่อไม่ลด จะตกวนฟรีไม่จบ -> ไปขาย
@@ -3204,7 +3229,7 @@ big.TextColor3 = C.bg
 local statusCard = card(farmPage, 130)
 local stateLabel = text(statusCard, "● หยุดอยู่", UDim2.new(1, -20, 0, 20), UDim2.fromOffset(10, 6),
 	{ Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = C.dim })
-statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-6)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
+statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-7)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
 local statLabel = text(statusCard, "", UDim2.new(1, -20, 0, 62), UDim2.fromOffset(10, 66),
 	{ TextColor3 = C.dim, TextSize = 11, TextYAlignment = Enum.TextYAlignment.Top })
 
@@ -3412,7 +3437,7 @@ local function recover(why)
 		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s พลัง %s ห้ามวิ่ง %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
 			tostring(hum.PlatformStand), tostring(hum:GetState()):gsub("Enum.HumanoidStateType.", ""),
 			tostring(lp:GetAttribute("Stamina")), tostring(STATS.noRun))
-		note = note .. (" | รุ่น 27/12-6 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
+		note = note .. (" | รุ่น 27/12-7 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
 			os.clock() - (STATS.frameAt or 0), tostring(STATS.paused()))
 		for _, k in ipairs({ "SaimaiFrozen", "SaimaiAdminFrozen", "SaimaiCuffed", "SaimaiCollectionLock", "SaimaiStreamBusy",
 			"SaimaiBampen", "SaimaiInLobby" }) do
