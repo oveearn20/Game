@@ -370,19 +370,43 @@ do
 			elseif kind == "fishAuto" then
 				Fish.last = os.clock()
 			elseif kind == "fishGame" then
-				local start, my = os.clock(), Fish.run
-				acked, Fish.last = true, start
+				local my = Fish.run
+				acked, Fish.last = true, os.clock()
 				local spec = data.spec
-				if not (spec and spec.id == "timing") then setStatus("เจอมินิเกมแบบใหม่ กดเอง") return end
+				if not (spec and spec.id == "timing" and spec.startsAt) then setStatus("เจอมินิเกมแบบใหม่ กดเอง") return end
 				setStatus("ปลากินเบ็ด! กด...")
-				-- กดทันทีที่เข็มเข้าโซน (margin ปรับเองถ้าหลุด)
-				local zone = spec.zone or 0.5
-				local target = spec.centers[1] - zone / 2 + math.min(Fish.margin, zone * 0.6)
-				task.delay(math.max(target * spec.periods[1] / 2, 0.12), function()
-					if Fish.on and my == Fish.run and request then
-						pcall(function()
-							request:InvokeServer("fishGameResult", spec.token, { presses = { os.clock() - start } })
-						end)
+				-- ระบบใหม่ (จาก FishSpy 26/12): ต้องส่ง fishTap ตอนเข็มอยู่ในโซน
+				-- เข็มวิ่งไป-กลับ: ตำแหน่ง = tri((เวลาเซิร์ฟ - startsAt + phase) / (period/2))
+				task.spawn(function()
+					local half = spec.periods[1] / 2
+					local tol = math.min(0.09, (spec.zone or 0.5) * 0.3)
+					local stop = os.clock() + (spec.timeLimit or 6)
+					local last = os.clock()
+					while Fish.on and my == Fish.run and not ended and os.clock() < stop do
+						-- ยิงล่วงหน้าเท่าเวลาเดินทางของคำสั่ง: เริ่มจากครึ่งปิงที่วัดได้ หลุดเมื่อไหร่ขยับค่าชดเชยเอง
+						local ping = STATS.rtt
+						if not ping then
+							local ok, v = pcall(function() return lp:GetNetworkPing() end)
+							ping = ok and tonumber(v) or 0.1
+						end
+						local lead = math.clamp(ping / 2 + (STATS.tapAdj or 0), -0.1, 0.6)
+						local now = workspace:GetServerTimeNow()
+						local hitch = os.clock() - last > 0.25 -- เฟรมเพิ่งกระตุก รอรอบเข็มถัดไป
+						last = os.clock()
+						if not hitch and now >= spec.startsAt and request then
+							local u = ((now + lead - spec.startsAt + (spec.phase or 0)) / half) % 2
+							local pos = u <= 1 and u or 2 - u
+							if math.abs(pos - spec.centers[1]) <= tol then
+								local sent = os.clock()
+								local ok, res = pcall(function() return request:InvokeServer("fishTap", spec.token) end)
+								local took = os.clock() - sent
+								STATS.rtt = STATS.rtt and (STATS.rtt * 0.7 + took * 0.3) or took
+								if not (ok and type(res) == "table" and (res.miss or 0) > 0) then return end
+								task.wait(half * 0.5) -- พลาดแต่เกมยังให้โอกาส รอเข็มออกจากโซนแล้วยิงใหม่
+								last = os.clock()
+							end
+						end
+						task.wait()
 					end
 				end)
 			elseif kind == "fishGameEnd" then
@@ -394,6 +418,8 @@ do
 					setStatus("ได้ปลา ✔")
 				else
 					Fish.lost += 1
+					STATS.tapTry = ((STATS.tapTry or 0) % 6) + 1
+					STATS.tapAdj = ({ 0.08, 0.16, 0.24, -0.08, 0.34, 0 })[STATS.tapTry] -- หลุด ลองจังหวะใหม่
 					Fish.margin += 0.03 -- กดลึกเข้าโซนขึ้น สุดแล้ววนกลับมาเริ่มใหม่ ไม่ค้างที่ค่าเสีย
 					if Fish.margin > 0.2 then Fish.margin = 0.02 end
 					setStatus("หลุด: " .. tostring(data.reason))
@@ -432,6 +458,7 @@ do
 		local hud = gui and gui:FindFirstChild("FishingHud")
 		local tile = hud and hud:FindFirstChild("RightTile")
 		local b = tile and tile:FindFirstChildOfClass("TextButton")
+		b = (hud and hud:FindFirstChild("StopBtn", true)) or b -- UI ใหม่: ปุ่ม "เก็บเบ็ด"
 		if b and firesignal then
 			pcall(firesignal, b.Activated)
 			pcall(firesignal, b.MouseButton1Click)
@@ -472,14 +499,39 @@ end
 
 -- คุมการเดิน: สั่งเฉพาะตอนลูปยังเดินอยู่จริง ลูปค้าง = หยุดครั้งเดียวแล้วคืนปุ่มให้ (เดิมสั่งหยุดทุกเฟรม ตัวเลยแข็ง)
 function STATS.bindWalk(hum, state)
-	local stopped = false
+	local stopped, mark, markAt, lastT = false, nil, 0, os.clock()
+	-- สั่งเดินแล้วตัวไม่ไป 4 วิ (เกมล็อกปุ่มเดิน/ความเร็วเป็น 0) ขยับตัวเองทีละนิดแทน ~12 หน่วย/วิ
+	local function glide(move, dt)
+		local hrp = rootPart()
+		if not hrp or seated() then return end
+		local flatMove = Vector3.new(move.X, 0, move.Z)
+		local pos = hrp.Position + flatMove * (12 * dt)
+		pcall(function()
+			local rp = RaycastParams.new()
+			rp.FilterType = Enum.RaycastFilterType.Exclude
+			rp.FilterDescendantsInstances = { lp.Character }
+			rp.RespectCanCollide = true
+			local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -14, 0), rp)
+			if hit then pos = Vector3.new(pos.X, hit.Position.Y + hum.HipHeight + hrp.Size.Y / 2, pos.Z) end
+		end)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.lookAt(pos, pos + flatMove)
+	end
 	RunService:BindToRenderStep("SaimaiWalk", Enum.RenderPriority.Input.Value + 1, function()
+		local dt = math.min(os.clock() - lastT, 0.1)
+		lastT = os.clock()
 		local move, beat = state()
 		if os.clock() - beat < 0.7 then
 			stopped = false
 			hum:Move(move, false)
 			local hrp = move.Magnitude > 0.1 and rootPart()
 			if hrp then
+				if not mark or (hrp.Position - mark).Magnitude > 2 or os.clock() - (STATS.moveSeen or 0) > 1 then
+					mark, markAt = hrp.Position, os.clock()
+				elseif os.clock() - markAt > 4 then
+					STATS.glideUntil = os.clock() + 120
+				end
+				if os.clock() < (STATS.glideUntil or 0) then glide(move, dt) end
 				local fresh = os.clock() - (STATS.moveSeen or 0) > 1 -- เพิ่งเริ่มเดินรอบใหม่ เริ่มจับเวลาใหม่
 				STATS.moveSeen = os.clock()
 				if fresh or not STATS.moveFrom or (hrp.Position - STATS.moveFrom).Magnitude > 2 then
@@ -501,7 +553,15 @@ function STATS.release() -- ปลดทุกอย่างที่อาจ�
 		hum.PlatformStand = false
 	end
 	if hrp then hrp.Anchored = false end
+	pcall(function()
+		for _, part in ipairs(lp.Character:GetDescendants()) do
+			if part:IsA("BasePart") and part.Anchored then part.Anchored = false end
+		end
+	end)
+	pcall(function() require(lp.PlayerScripts.PlayerModule):GetControls():Enable() end)
+	if hum and hum.WalkSpeed < 1 then hum.WalkSpeed = 7.2 end -- ค่าปกติของเกม ไม่ได้เร่ง
 end
+task.defer(function() pcall(STATS.release) end) -- รันสคริปต์ใหม่ = ปลดตัวที่ค้างจากรอบก่อนทันที
 
 -- เลิกใช้ noclip แล้ว (เก็บชื่อไว้ให้ส่วนอื่นเรียกได้ ไม่ทำอะไร)
 local noclipHold = false
@@ -2864,37 +2924,13 @@ local function canReload()
 	local ok, has = pcall(function() return isfile(SOURCE) end)
 	return queue ~= nil and ok and has == true
 end
--- เข้าเซิร์ฟใหม่ จำกัด 5 ครั้งต่อชั่วโมง กันเข้าออกไม่หยุด
+-- ไม่ย้ายเซิร์ฟ/เข้าเกมใหม่เอง (เกมนี้ไม่ให้ ขึ้น error 773) แค่แจ้งเตือนครั้งเดียว
 local function rejoin(why)
-	if Guard.rejoining then return false end
-	local times = {}
-	pcall(function()
-		for _, t in ipairs(HttpService:JSONDecode(readfile("Saimai_Rejoin.json"))) do
-			if os.time() - t < 3600 then times[#times + 1] = t end
-		end
-	end)
-	if #times >= 5 then
-		setStatus("เข้าเกมใหม่ครบ 5 ครั้งใน 1 ชม.แล้ว พักก่อน")
-		return false
-	end
-	Guard.rejoining = true
-	times[#times + 1] = os.time()
-	pcall(function() writefile("Saimai_Rejoin.json", HttpService:JSONEncode(times)) end)
-	CFG.auto = true -- เข้ามาแล้วให้ฟาร์มต่อเอง
-	saveCfg()
-	setStatus("เข้าเกมใหม่: " .. why)
-	if UI.alert then task.spawn(pcall, UI.alert, "🔄 เข้าเกมใหม่: " .. why) end
-	task.spawn(function()
-		task.wait(3)
-		if canReload() and not Guard.queued then
-			Guard.queued = true
-			pcall(queue, 'loadstring(readfile("' .. SOURCE .. '"))()')
-		end
-		pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, lp) end)
-		task.wait(45) -- ยังอยู่ที่เดิมแปลว่าไม่สำเร็จ ให้ลองใหม่ได้
-		Guard.rejoining = false
-	end)
-	return true
+	if Guard.told == why then return false end
+	Guard.told = why
+	setStatus(why .. " | ออกแล้วเข้าเกมเอง")
+	if UI.alert then task.spawn(pcall, UI.alert, "⚠️ " .. why .. " ต้องเข้าเกมเอง") end
+	return false
 end
 
 -- กู้ระบบ: หยุดทุกอย่าง ล้างสถานะ เริ่มใหม่ ยิ่งค้างซ้ำยิ่งล้างลึกขึ้น
@@ -2906,6 +2942,12 @@ local function recover(why)
 		why, seenText, tostring(STATS.step), tostring(seated()), tostring(driverSeated()),
 		hrp and flat(hrp.Position, STAND_POS) or -1,
 		(hrp and car) and flat(hrp.Position, car:GetPivot().Position) or -1, fishCount(), bag("Balt"), Guard.strikes)
+	pcall(function()
+		local hum = humanoid()
+		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s ไถ %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
+			tostring(hum.PlatformStand), tostring(hum:GetState()):gsub("Enum.HumanoidStateType.", ""),
+			tostring(os.clock() < (STATS.glideUntil or 0)))
+	end)
 	pcall(function() writefile("Saimai_Stuck.txt", note) end)
 	pcall(function() setclipboard(note) end)
 	UI.resume = true -- เริ่มต่อจากเดิม ไม่นับเป็นรอบใหม่
@@ -2946,6 +2988,23 @@ local function guardStep()
 		Guard.touch()
 	end
 	if atSpot(2) and now - (Fish.alive or 0) < 20 then Guard.touch() end
+	-- ตั้งให้ฟาร์มอยู่ (ไม่ได้กดหยุดเอง) แต่ฟาร์มดับไป เกิน 30 วิ เปิดกลับเอง
+	if Guard.restarting then
+		STATS.restartAt = STATS.restartAt or now
+		if now - STATS.restartAt > 90 then Guard.restarting, STATS.restartAt = false, nil end
+	else
+		STATS.restartAt = nil
+	end
+	if CFG.auto and not Farm.on and not Guard.restarting and not Guard.dead and healthy() then
+		STATS.offAt = STATS.offAt or now
+		if now - STATS.offAt > 30 then
+			STATS.offAt, UI.resume = nil, true
+			STATS.release()
+			Farm.start()
+		end
+	else
+		STATS.offAt = nil
+	end
 	if not Farm.on then return end
 	Guard.recover = recover
 	if Farm.thread and coroutine.status(Farm.thread) == "dead" then return recover("ลูปฟาร์มหยุดเอง") end
@@ -2962,8 +3021,8 @@ local function guardStep()
 		Guard.strikes = math.max(Guard.strikes, 2)
 		return recover("6 นาทีไม่มีอะไรคืบหน้า")
 	end
-	if idle > 720 and not blocked and canReload() and now - (Guard.rejoinAt or -999) > 720 then
-		Guard.rejoinAt = now
+	if idle > 720 and not blocked and now - (Guard.rejoinAt or -999) > 720 then
+		Guard.rejoinAt, Guard.told = now, nil
 		rejoin("12 นาทีไม่มีอะไรคืบหน้า")
 	end
 end
@@ -2982,7 +3041,9 @@ local function checkDisconnect()
 	end)
 	if text == "" then return end
 	local code = tonumber(text:match("(%d%d%d)%s*%)"))
-	if code and RETRY[code] then
+	if code == 773 or code == 772 or code == 769 then -- ย้ายแมพไม่สำเร็จ ตัวยังอยู่ในเกม ปิดกล่องแล้วฟาร์มต่อ
+		pcall(function() game:GetService("GuiService"):ClearError() end)
+	elseif code and RETRY[code] then
 		if CFG.auto then rejoin("หลุดจากเซิร์ฟ (" .. code .. ")") end
 	elseif not Guard.kicked then
 		Guard.kicked = true
@@ -3399,12 +3460,14 @@ end
 
 task.spawn(function() -- เช็กปุ่มวิ่งตลอดตั้งแต่รันสคริปต์ ปิดอยู่ให้เปิด
 	while not Guard.dead do
-		if STATS.weAnchored and os.clock() > (STATS.holdUntil or 0) then
-			STATS.weAnchored = false
-			local hrp = rootPart()
-			if hrp then hrp.Anchored = false end
-		end
-		if healthy() then STATS.ensureRun() end
+		pcall(function() -- พลาดรอบเดียวห้ามทำให้ลูปนี้ตายถาวร
+			if STATS.weAnchored and os.clock() > (STATS.holdUntil or 0) then
+				STATS.weAnchored = false
+				local hrp = rootPart()
+				if hrp then hrp.Anchored = false end
+			end
+			if healthy() then STATS.ensureRun() end
+		end)
 		task.wait(0.25)
 	end
 end)
