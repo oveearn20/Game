@@ -525,28 +525,11 @@ end
 
 -- คุมการเดิน: สั่งเฉพาะตอนลูปยังเดินอยู่จริง ลูปค้าง = หยุดครั้งเดียวแล้วคืนปุ่มให้ (เดิมสั่งหยุดทุกเฟรม ตัวเลยแข็ง)
 function STATS.bindWalk(hum, state)
-	local stopped, mark, markAt, lastT = false, nil, 0, os.clock()
+	local stopped, mark, markAt = false, nil, 0
 	pcall(function() RunService:UnbindFromRenderStep("SaimaiWalk") end) -- ตัวคุมเก่าค้างอยู่ ห้ามซ้อนกัน
-	-- สั่งเดินแล้วตัวไม่ไป 3 วิ (เกมล็อกปุ่มเดิน/ความเร็วเป็น 0) ขยับตัวเองทีละนิดแทน ~12 หน่วย/วิ
-	local function glide(move, dt)
-		local hrp = rootPart()
-		if not hrp or seated() or STATS.held() or STATS.paused() then return end
-		local flatMove = Vector3.new(move.X, 0, move.Z)
-		local pos = hrp.Position + flatMove * (12 * dt)
-		pcall(function()
-			local rp = RaycastParams.new()
-			rp.FilterType = Enum.RaycastFilterType.Exclude
-			rp.FilterDescendantsInstances = { lp.Character }
-			rp.RespectCanCollide = true
-			local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -14, 0), rp)
-			if hit then pos = Vector3.new(pos.X, hit.Position.Y + hum.HipHeight + hrp.Size.Y / 2, pos.Z) end
-		end)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.CFrame = CFrame.lookAt(pos, pos + flatMove)
-	end
+	-- เดินด้วยขาอย่างเดียว ไม่ลากตัว (เกมตรวจจับ: เคลื่อนที่แต่ Stamina ไม่ลด)
+	local run
 	RunService:BindToRenderStep("SaimaiWalk", Enum.RenderPriority.Input.Value + 1, function()
-		local dt = math.min(os.clock() - lastT, 0.1)
-		lastT = os.clock()
 		STATS.frameAt = os.clock()
 		local move, beat = state()
 		if os.clock() - beat < 0.7 then
@@ -557,9 +540,22 @@ function STATS.bindWalk(hum, state)
 				if not mark or (hrp.Position - mark).Magnitude > 2 or os.clock() - (STATS.moveSeen or 0) > 1 then
 					mark, markAt = hrp.Position, os.clock()
 				elseif os.clock() - markAt > 3 then
-					STATS.glideUntil = os.clock() + 120
+					markAt = os.clock() -- สั่งเดิน 3 วิแล้วไม่ไป: ลุก/กระโดดให้หลุด แล้วเดินต่อ
+					hum.Sit = false
+					hum.PlatformStand = false
+					hum.Jump = true
 				end
-				if os.clock() < (STATS.glideUntil or 0) then glide(move, dt) end
+				-- วิ่งเร็วแต่ Stamina ไม่ลด = เกมไม่ได้นับว่าเรากำลังวิ่ง ปิดวิ่งเร็วแล้วเดินปกติแทน
+				local power = tonumber(lp:GetAttribute("Stamina"))
+				if power and power > 15 and hum.WalkSpeed > 20 and move.Magnitude > 0.5 then
+					run = run or { at = os.clock(), pos = hrp.Position, power = power }
+					if os.clock() - run.at > 3 then
+						if (hrp.Position - run.pos).Magnitude > 45 and power >= run.power - 5 then STATS.noRun = true end
+						run = nil
+					end
+				else
+					run = nil
+				end
 				local fresh = os.clock() - (STATS.moveSeen or 0) > 1 -- เพิ่งเริ่มเดินรอบใหม่ เริ่มจับเวลาใหม่
 				STATS.moveSeen = os.clock()
 				if fresh or not STATS.moveFrom or (hrp.Position - STATS.moveFrom).Magnitude > 2 then
@@ -594,26 +590,18 @@ task.defer(function() pcall(STATS.release) end) -- รันสคริปต�
 local noclipHold = false
 local function noclip() end
 
--- ขยับแบบวาปทีละก้าวสั้น ๆ ใช้เฉพาะตอนเดินไม่ได้ (ระยะไม่เกิน maxDist)
-local function hop(target, alive, maxDist)
+-- ติดจริง ๆ (กระโดด ถอย เดินอ้อมแล้วไม่หลุด) ขยับออกก้าวเดียว ไม่เกิน 3 หน่วย และห่างกันอย่างน้อย 20 วิ
+local function hop(target, alive)
 	local hrp = rootPart()
-	if not hrp or seated() or STATS.held() then return false end
-	local from = hrp.Position
-	local total = (target - from).Magnitude
-	if total > 150 and not maxDist then return false end
-	local reach = math.min(total, maxDist or total)
-	if reach < 0.1 then return true end
-	local unit = (target - from).Unit
+	if not hrp or seated() or STATS.held() or not alive() then return false end
+	if os.clock() - (STATS.hopAt or -99) < 20 then return false end
+	local off = Vector3.new(target.X - hrp.Position.X, 0, target.Z - hrp.Position.Z)
+	if off.Magnitude < 0.1 then return true end
+	STATS.hopAt = os.clock()
 	local look = hrp.CFrame.LookVector
-	for i = 1, math.ceil(reach) do
-		if not (alive() and hrp.Parent) then break end
-		local step = math.min(i, reach) -- ก้าวละ 1 (~20 หน่วย/วิ เท่าคนวิ่ง)
-		local pos = from + unit * step + Vector3.new(0, step < reach and 1.5 or 0, 0)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
-		task.wait(0.05)
-	end
-	task.wait(0.4)
+	local pos = hrp.Position + off.Unit * math.min(3, off.Magnitude) + Vector3.new(0, 0.5, 0)
+	hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
+	task.wait(0.3)
 	return hrp.Parent ~= nil
 end
 -- ===== หาเส้นทาง: โล่งเดินตรง มีอะไรขวางค่อยคำนวณทางอ้อม (ไกลสุด 300) =====
@@ -801,8 +789,9 @@ local function backOff(alive, setMove)
 		end
 		if dir then break end
 	end
-	if not dir then -- ล้อมทุกด้าน วาปถอยนิดเดียว
-		hop(hrp.Position + away * 6 + Vector3.new(0, 2, 0), alive, 8)
+	if not dir then -- ล้อมทุกด้าน กระโดดแล้วขยับถอยนิดเดียว
+		hum.Jump = true
+		hop(hrp.Position + away * 3, alive)
 		return
 	end
 	setStatus("ถอยออกมาก่อน แล้วไปใหม่")
@@ -821,7 +810,11 @@ function STATS.ensureRun()
 	pcall(function()
 		local hum, ch = humanoid(), lp.Character
 		if not hum or seated() then return end
-		if hum.WalkSpeed > 11 or ch:GetAttribute("Saimai_LocoAnim") == "LocoSprint" then STATS.runFails = 0 return end
+		local on = hum.WalkSpeed > 11 or ch:GetAttribute("Saimai_LocoAnim") == "LocoSprint"
+		local power = tonumber(lp:GetAttribute("Stamina")) or 100
+		if power < 10 then STATS.tired = true elseif power > 60 then STATS.tired = false end
+		if on == not STATS.noRun then STATS.runFails = 0 return end
+		if not on and STATS.tired then return end -- พลังหมด เดินไปก่อน รอพลังขึ้นค่อยวิ่ง
 		if hum.WalkSpeed < 5 then return end -- เกมตรึงตัวอยู่ ห้ามกด ไม่งั้นสลับไปมา
 		local fails = STATS.runFails or 0
 		if os.clock() - (STATS.runTried or -9) < (fails >= 6 and 10 or 1) then return end
@@ -915,7 +908,7 @@ local function walkOnce(target, alive, radius)
 				if stuck >= 3 then -- อ้อมแล้วยังไม่หลุด ค่อยวาปออกนิดเดียว
 					moveDir = Vector3.zero
 					setStatus("ติดจริง วาปออกไปนิด")
-					hop(hrp.Position + dir * math.min(4 + stuck * 2, goal.Magnitude) + Vector3.new(0, 1.5, 0), alive, 18)
+					hop(hrp.Position + dir * 3, alive)
 				end
 				replan()
 				continue
@@ -1029,8 +1022,8 @@ function STATS.roadWalk(target, placeName, alive)
 					if stuck >= 3 then -- ยังติด: ขยับข้ามไปตามแนวถนน ไม่ออกไปหาทางเอง
 						move = Vector3.zero
 						local j = math.min(i + 2, #path)
-						if not hop(path[j] + Vector3.new(0, 1, 0), alive, 40) then break end
-						i, stuck = j, 0
+						hop(path[j], alive)
+						break -- ให้ตัวหาทางอ้อมเดินต่อเอง
 					end
 					best, since = math.huge, os.clock()
 				end
@@ -1054,7 +1047,7 @@ local function walkTo(target, placeName, alive, radius)
 		hrp = rootPart()
 		if not hrp or (hrp.Position - from).Magnitude < 20 then break end
 	end
-	for try = 1, 2 do
+	for try = 1, 3 do
 		if not alive() then return false end
 		if try > 1 then
 			backOff(alive, function(v)
@@ -1074,8 +1067,6 @@ local function walkTo(target, placeName, alive, radius)
 		end
 		task.wait(0.3)
 	end
-	setStatus("เดินไม่ถึง วาปไปเลย")
-	if alive() then hop(target, alive) end
 	-- ใกล้พอใช้งานได้แล้ว (เช่น เคาน์เตอร์/ตู้บังอยู่)
 	local hrp = rootPart()
 	return alive() and hrp ~= nil
@@ -1641,11 +1632,6 @@ local function storeVehicle(car)
 		setStatus(("กำลังเก็บรถ... %d/3 (ห่างจุด %d)"):format(try, away()))
 		remote:FireServer("store", best)
 		if waitGone(1.1) then return true end
-		if try < 3 and seated() and away() > 5 then -- ขยับรถเข้ากลางจุดเก็บ
-			local at, now = best:GetPivot().Position, car:GetPivot()
-			car:PivotTo(CFrame.new(Vector3.new(at.X, now.Position.Y, at.Z)) * (now - now.Position))
-			task.wait(0.4)
-		end
 	end
 	-- 2) ปุ่ม "เก็บรถเข้าการาจ" ของเกม
 	local hint = lp.PlayerGui:FindFirstChild("GarageDriveStoreHint")
@@ -1693,14 +1679,7 @@ local function boardSteps(car, alive)
 		if not (alive() and car.Parent) then return false end
 		if driverSeated() then return true end
 		if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ ลุกก่อน
-		local door = seat.Position + seat.CFrame.RightVector * offset
-		me = rootPart()
-		if me and flat(me.Position, door) < 40 then
-			-- ใกล้แล้ว ข้ามไปข้างประตูตรง ๆ จะได้ไม่ติดท้ายรถ
-			hop(Vector3.new(door.X, me.Position.Y, door.Z), alive)
-		else
-			walkTo(door, "ประตูคนขับ", alive, 3)
-		end
+		walkTo(seat.Position + seat.CFrame.RightVector * offset, "ประตูคนขับ", alive, 3)
 		local hrp = rootPart()
 		if not hrp then return false end
 		if flat(hrp.Position, seat.Position) < 14 then
@@ -2510,9 +2489,8 @@ end
 local function resetToSpot(alive)
 	noclip(false)
 	applyNear() -- มีคนยืนจุดเรา ย้ายจุดก่อน ไม่แย่ง
-	hop(STAND_POS, alive)
 	if faceDir then walkTo(STAND_POS - faceDir * 5, "ด้านหลังจุดตก", alive, 2) end
-	return walkTo(STAND_POS, "จุดตกปลา", alive, 1.2)
+	return walkTo(STAND_POS, "จุดตกปลา", alive, 2)
 end
 
 local function goToSpot(alive)
@@ -2526,17 +2504,15 @@ local function goToSpot(alive)
 		hrp = rootPart()
 		if not hrp then return false end
 	end
-	if not seated() and flat(hrp.Position, STAND_POS) < 25 then
-		if hop(STAND_POS, alive) and atSpot(1.5) then return true end
-	end
+	if atSpot(4) then return true end
 	if hrp.Position.Y < STAND_POS.Y - 2 then -- ตกลงไปต่ำกว่าจุด (ตกน้ำ) กระโดดขึ้นก่อน
 		local hum = humanoid()
 		if hum then hum.Jump = true end
 	end
-	if walkTo(STAND_POS, "จุดตกปลา", alive, 1.2) then return true end
+	if walkTo(STAND_POS, "จุดตกปลา", alive, 2) then return true end
 	if not alive() then return false end
 	applyNear() -- ระหว่างทางอาจมีคนมายืนก่อน
-	if walkTo(STAND_POS, "จุดตกปลาข้าง ๆ", alive, 1.2) then return true end
+	if walkTo(STAND_POS, "จุดตกปลาข้าง ๆ", alive, 2) then return true end
 	-- เข้าจุดเป๊ะไม่ได้ (โดนบัง) แต่อยู่ริมน้ำแถวนั้นแล้ว ยืนตกตรงนี้เลย
 	hrp = rootPart()
 	if alive() and hrp and not seated() and flat(hrp.Position, STAND_POS) < (STATS.inZone(hrp.Position) and 40 or 14)
@@ -2586,7 +2562,7 @@ local function fishSession(alive)
 		end
 		STATS.holdUntil = os.clock() + 2 -- ต่ออายุการตรึง ลูปตกปลาตายเมื่อไหร่ตัวหลุดเอง
 		if hold and not hold.Anchored then hold.Anchored, STATS.weAnchored = true, true end
-		if not atSpot(1.5) then
+		if not atSpot(4) then
 			if hold and hold.Parent then hold.Anchored = false end
 			Fish.stop()
 			setStatus("โดนดันออกจากจุด กำลังกลับ...")
@@ -2723,8 +2699,8 @@ function Farm.start()
 					if not done then error(why, 0) end
 				elseif bag("Balt") > 0 then
 					applyNear()
-					STATS.step = atSpot(1.5) and "ตกปลา" or "ไปจุดตกปลา"
-					if atSpot(1.5) then
+					STATS.step = atSpot(4) and "ตกปลา" or "ไปจุดตกปลา"
+					if atSpot(4) then
 						fails = 0
 						fished, UI.fished = true, true
 						fishSession(alive)
@@ -2903,7 +2879,7 @@ big.TextColor3 = C.bg
 local statusCard = card(farmPage, 130)
 local stateLabel = text(statusCard, "● หยุดอยู่", UDim2.new(1, -20, 0, 20), UDim2.fromOffset(10, 6),
 	{ Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = C.dim })
-statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-2)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
+statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-3)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
 local statLabel = text(statusCard, "", UDim2.new(1, -20, 0, 62), UDim2.fromOffset(10, 66),
 	{ TextColor3 = C.dim, TextSize = 11, TextYAlignment = Enum.TextYAlignment.Top })
 
@@ -3083,10 +3059,10 @@ local function recover(why)
 		(hrp and car) and flat(hrp.Position, car:GetPivot().Position) or -1, fishCount(), bag("Balt"), Guard.strikes)
 	pcall(function()
 		local hum = humanoid()
-		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s ไถ %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
+		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s พลัง %s ห้ามวิ่ง %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
 			tostring(hum.PlatformStand), tostring(hum:GetState()):gsub("Enum.HumanoidStateType.", ""),
-			tostring(os.clock() < (STATS.glideUntil or 0)))
-		note = note .. (" | รุ่น 27/12-2 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
+			tostring(lp:GetAttribute("Stamina")), tostring(STATS.noRun))
+		note = note .. (" | รุ่น 27/12-3 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
 			os.clock() - (STATS.frameAt or 0), tostring(STATS.paused()))
 		for _, k in ipairs({ "SaimaiFrozen", "SaimaiAdminFrozen", "SaimaiCuffed", "SaimaiCollectionLock", "SaimaiStreamBusy",
 			"SaimaiBampen", "SaimaiInLobby" }) do
@@ -3143,7 +3119,7 @@ local function guardStep()
 		lastPos = hrp.Position
 		Guard.touch()
 	end
-	if atSpot(2) and now - (Fish.alive or 0) < 20 then Guard.touch() end
+	if atSpot(4) and now - (Fish.alive or 0) < 20 then Guard.touch() end
 	-- ตั้งให้ฟาร์มอยู่ (ไม่ได้กดหยุดเอง) แต่ฟาร์มดับไป เกิน 30 วิ เปิดกลับเอง
 	if Guard.restarting then
 		STATS.restartAt = STATS.restartAt or now
