@@ -2485,10 +2485,42 @@ local function atSpot(tolerance)
 		and math.abs(hrp.Position.Y - STAND_POS.Y) < 3
 end
 
+-- ตกน้ำ/ตกจากขอบ: กระโดดขึ้นเองก่อน 3 วิ ไม่ขึ้นค่อยวาปทีเดียวกลับจุดยืน (ไม่ลากตัว) ห่างกันอย่างน้อย 60 วิ
+function STATS.climb(alive)
+	local function fallen()
+		local hrp = rootPart()
+		return hrp ~= nil and not seated() and hrp.Position.Y < STAND_POS.Y - 2.5 and flat(hrp.Position, STAND_POS) < 60
+	end
+	if not fallen() then return end
+	local hum, hrp = humanoid(), rootPart()
+	freeBody()
+	setStatus("ตกน้ำ กระโดดขึ้นเอง...")
+	local move, beat = Vector3.zero, os.clock()
+	STATS.bindWalk(hum, function() return move, beat end)
+	local t = os.clock()
+	while alive() and hrp.Parent and fallen() and os.clock() - t < 3 do
+		local off = Vector3.new(STAND_POS.X - hrp.Position.X, 0, STAND_POS.Z - hrp.Position.Z)
+		move, beat = off.Magnitude > 0.5 and off.Unit or Vector3.zero, os.clock()
+		hum.Jump = true
+		task.wait(0.1)
+	end
+	RunService:UnbindFromRenderStep("SaimaiWalk")
+	hum:Move(Vector3.zero, false)
+	if not (alive() and fallen()) or STATS.held() or os.clock() - (STATS.warpAt or -99) < 60 then return end
+	STATS.warpAt = os.clock()
+	setStatus("ขึ้นเองไม่ได้ วาปกลับจุดยืน")
+	local look = hrp.CFrame.LookVector
+	local to = STAND_POS + Vector3.new(0, 1, 0)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(to, to + Vector3.new(look.X, 0, look.Z))
+	task.wait(0.5)
+end
+
 -- ไปให้ถึงจุดตกปลา จากที่ไหนก็ได้
 local function resetToSpot(alive)
 	noclip(false)
 	applyNear() -- มีคนยืนจุดเรา ย้ายจุดก่อน ไม่แย่ง
+	STATS.climb(alive)
 	if faceDir then walkTo(STAND_POS - faceDir * 5, "ด้านหลังจุดตก", alive, 2) end
 	return walkTo(STAND_POS, "จุดตกปลา", alive, 2)
 end
@@ -2504,11 +2536,8 @@ local function goToSpot(alive)
 		hrp = rootPart()
 		if not hrp then return false end
 	end
+	STATS.climb(alive)
 	if atSpot(4) then return true end
-	if hrp.Position.Y < STAND_POS.Y - 2 then -- ตกลงไปต่ำกว่าจุด (ตกน้ำ) กระโดดขึ้นก่อน
-		local hum = humanoid()
-		if hum then hum.Jump = true end
-	end
 	if walkTo(STAND_POS, "จุดตกปลา", alive, 2) then return true end
 	if not alive() then return false end
 	applyNear() -- ระหว่างทางอาจมีคนมายืนก่อน
@@ -2879,7 +2908,7 @@ big.TextColor3 = C.bg
 local statusCard = card(farmPage, 130)
 local stateLabel = text(statusCard, "● หยุดอยู่", UDim2.new(1, -20, 0, 20), UDim2.fromOffset(10, 6),
 	{ Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = C.dim })
-statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-3)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
+statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-4)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
 local statLabel = text(statusCard, "", UDim2.new(1, -20, 0, 62), UDim2.fromOffset(10, 66),
 	{ TextColor3 = C.dim, TextSize = 11, TextYAlignment = Enum.TextYAlignment.Top })
 
@@ -3062,7 +3091,7 @@ local function recover(why)
 		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s พลัง %s ห้ามวิ่ง %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
 			tostring(hum.PlatformStand), tostring(hum:GetState()):gsub("Enum.HumanoidStateType.", ""),
 			tostring(lp:GetAttribute("Stamina")), tostring(STATS.noRun))
-		note = note .. (" | รุ่น 27/12-3 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
+		note = note .. (" | รุ่น 27/12-4 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
 			os.clock() - (STATS.frameAt or 0), tostring(STATS.paused()))
 		for _, k in ipairs({ "SaimaiFrozen", "SaimaiAdminFrozen", "SaimaiCuffed", "SaimaiCollectionLock", "SaimaiStreamBusy",
 			"SaimaiBampen", "SaimaiInLobby" }) do
