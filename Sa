@@ -214,32 +214,6 @@ local function currentCar()
 	return (m:IsA("Model") and m or nil), seat
 end
 
--- ====== เก็บรถ ======
-local function storeVehicle(car)
-	local folder = workspace:FindFirstChild("Vehicle_Spawners")
-	local remote = RS:FindFirstChild("VehicleGarageAction")
-	if not (folder and remote) then setStatus("ไม่เจอระบบเก็บรถ") return end
-
-	local pos = car:GetPivot().Position
-	local best, bestDist = nil, 80 -- ระยะค้นหาจุดเก็บรถสูงสุด
-	for _, m in ipairs(folder:GetChildren()) do
-		if m:IsA("Model") and m.Name:match("^Store%d*$") then
-			local dist = (m:GetPivot().Position - pos).Magnitude
-			if dist < bestDist then best, bestDist = m, dist end
-		end
-	end
-	if not best then setStatus("ไม่มีจุดเก็บรถใกล้ ๆ") return end
-
-	setStatus("กำลังเก็บรถ...")
-	for _ = 1, 8 do
-		remote:FireServer("store", best)
-		local t = os.clock()
-		while car:IsDescendantOf(workspace) and os.clock() - t < 0.4 do task.wait() end
-		if not car:IsDescendantOf(workspace) then return end
-	end
-	setStatus("เก็บรถไม่สำเร็จ รถยังอยู่")
-end
-
 -- ====== สถานะรวม / ค่าตั้ง ======
 local env = (getgenv and getgenv()) or _G
 if env.SaimaiStop then -- ปิดตัวเก่าก่อน กันลูปซ้อน (ตัวเก่าค้างอยู่ก็ไม่รอเกิน 3 วิ)
@@ -329,9 +303,12 @@ local function fishCount()
 	for _, id in ipairs(FISH_IDS) do n += bag(id) end
 	return n
 end
+-- นั่งอยู่จริงไหม: เบาะต้องยังอยู่ในแมพและตัวต้องอยู่ตรงเบาะ (รถหายไปแล้วเกมอาจยังจำเบาะเก่าค้างไว้)
 local function seated()
-	local h = humanoid()
-	return h ~= nil and h.SeatPart ~= nil
+	local h, r = humanoid(), rootPart()
+	local seat = h and h.SeatPart
+	if not (seat and seat:IsDescendantOf(workspace)) then return false end
+	return r == nil or (r.Position - seat.Position).Magnitude < 10
 end
 local function flat(a, b) return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude end
 local function remoteAt(folder, name)
@@ -363,8 +340,10 @@ function STATS.bounded(seconds, fn, ...)
 end
 -- ขอให้เกมโหลดแมพรอบจุดนั้น: สั่งแล้วเดินต่อเลย ห้ามรอ (คำสั่งนี้เคยค้างไม่ตอบ ทำให้ยืนนิ่งและรันใหม่ก็ไม่หาย)
 function STATS.load(pos)
+	-- เกมมีระบบโหลดแมพของตัวเอง ขอซ้อนกันจะแย่งคิวจนพร็อพไม่ขึ้น: ใช้เฉพาะตอนเกมพักตัว และทีละคำขอเท่านั้น
 	local now = os.clock()
-	if STATS.loadAt and now - STATS.loadAt < 4 then return end
+	if lp:GetAttribute("SaimaiStreamBusy") == true then return end
+	if STATS.loadAt and now - STATS.loadAt < 30 then return end
 	STATS.loadAt = now
 	task.spawn(function() pcall(function() lp:RequestStreamAroundAsync(pos, 5) end) end)
 end
@@ -532,7 +511,7 @@ end
 local function freeBody()
 	local hum, hrp = humanoid(), rootPart()
 	if not (hum and hrp) then return end
-	if seated() then
+	if hum.SeatPart then
 		local weld = hum.SeatPart and hum.SeatPart:FindFirstChild("SeatWeld")
 		hum.Sit = false
 		hum:ChangeState(Enum.HumanoidStateType.Jumping)
@@ -887,7 +866,6 @@ local function walkOnce(target, alive, radius)
 	STATS.bindWalk(hum, function() return moveDir, beat end)
 
 	local function flatTo(v) return Vector3.new(v.X - hrp.Position.X, 0, v.Z - hrp.Position.Z) end
-	STATS.load(target)
 	STATS.phase = "หาทาง"
 	local list, i, stuck, wpBest, wpAt, checkAt, plannedAt
 	local deadline = os.clock() + flatTo(target).Magnitude / 6 + 45
@@ -1040,7 +1018,6 @@ function STATS.roadWalk(target, placeName, alive)
 			local off = flatTo(path[i])
 			if off.Magnitude < 4.5 then
 				i, best, since = i + 1, math.huge, os.clock()
-				if i % 10 == 0 then STATS.load(path[math.min(i + 20, #path)]) end
 			else
 				move = off.Unit
 				if off.Magnitude < best - 0.8 then
@@ -1263,7 +1240,8 @@ local function driveTo(destKey, x, y, z)
 	-- บั๊กเดิม: หา Humanoid จาก seat.Parent (ตัวรถ) ซึ่งไม่มี -> hum เป็น nil ตลอด
 	-- เลยไม่เคยตรวจพบว่าคนลงจากรถแล้ว -> ลากตัวละครกลับไปที่เบาะทุกเฟรมไม่หยุด (ลงบัค ขึ้นกลับไม่ได้)
 	local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-	if not car or car.Name ~= lp.Name .. "sVehicle" or seat.Name ~= "VehicleSeat" then
+	if not car or seat.Name ~= "VehicleSeat"
+		or (car.Name ~= lp.Name .. "sVehicle" and car:GetAttribute("SaimaiVehicleOwnerId") ~= lp.UserId) then
 		setStatus("ขึ้นรถก่อน (นั่งที่คนขับ)")
 		return
 	end
@@ -1524,6 +1502,7 @@ local function driveTo(destKey, x, y, z)
 				setStatus(STATS.join and ("ขับตามเส้นพาว %d/%d (เริ่มห่างเส้น %d)"):format(idx, slowUntil - 3, STATS.join)
 					or "รถอยู่ไกลเส้นพาว หาทางออกถนนเอง")
 			end
+			if now < (STATS.roadWaitUntil or 0) then want = math.min(want, 50) end -- แมพข้างหน้ายังไม่ขึ้น ชะลอรอโหลด
 			local BRAKE_DIST = 70 -- เริ่มชะลอเมื่อเหลือระยะเท่านี้ก่อนถึงจุดหมาย (studs) ปรับได้ตรงนี้
 			if distToDest < BRAKE_DIST then
 				local slow = math.clamp(distToDest / BRAKE_DIST, 0, 1)
@@ -1537,6 +1516,7 @@ local function driveTo(destKey, x, y, z)
 			local newPos = pos + newFwd * (speed * dt)
 
 			local gy = groundAt(newPos.X, newPos.Z, pos.Y)
+			if not gy or (presetRoute and ti > idx and not groundAt(wp.X, wp.Z, pos.Y)) then STATS.roadWaitUntil = now + 0.7 end
 			local targetY = gy and (gy + heightAbove) or pos.Y
 			-- เส้นที่อัดไว้รู้ความสูงถนนอยู่แล้ว: raycast โดนหลังคา/สะพาน/รถคันอื่น ให้เชื่อเส้น รถจะไม่ลอยหรือจม
 			if presetRoute and bd < 40 and math.abs(targetY - route[idx].Y) > 5 then targetY = route[idx].Y end
@@ -1574,7 +1554,22 @@ local function lockToggle()
 	if r then r:FireServer(lp.Name) end
 end
 local carLocked = false
-local function myCar() return workspace:FindFirstChild(lp.Name .. "sVehicle") end
+-- รถของเราที่ใช้ได้จริง: ต้องมีเบาะ และไม่ใช่คันที่เกมกำลังเก็บเข้าการาจ (SaimaiReturning)
+-- ซากรถที่เหลือแต่ชื่อไม่นับ ไม่งั้นจะพยายามเก็บ/ขึ้นรถที่ไม่มีอยู่
+local function myCar()
+	local name = lp.Name .. "sVehicle"
+	local function usable(c)
+		return c and c:IsA("Model") and not c:GetAttribute("SaimaiReturning") and c:FindFirstChildWhichIsA("VehicleSeat", true) ~= nil
+	end
+	local first = workspace:FindFirstChild(name)
+	if usable(first) then return first end
+	if first then
+		for _, c in ipairs(workspace:GetChildren()) do
+			if c.Name == name and usable(c) then return c end
+		end
+	end
+	return nil
+end
 
 local function driverSeat(car)
 	local chassis = car and car:FindFirstChild("Chassis")
@@ -1593,6 +1588,94 @@ local function tapSeat(car)
 	local seat = chassis and chassis:FindFirstChild("VehicleSeat")
 	local tap = seat and seat:FindFirstChild("SeatTap", true)
 	if tap then tap:FireServer() end
+end
+
+-- ลงรถด้วยคำสั่งของเกม ไม่ได้ค่อยดึงตัวออกเอง
+function STATS.exitCar()
+	local hum = humanoid()
+	local seat = hum and hum.SeatPart
+	local car = myCar()
+	local exit = car and car:FindFirstChild("Remotes") and car.Remotes:FindFirstChild("ExitSeat")
+	for _ = 1, 2 do
+		if not seated() then break end
+		if exit then exit:FireServer() end
+		local t = os.clock()
+		while seated() and os.clock() - t < 1.2 do task.wait(0.05) end
+	end
+	if seat then freeBody() end
+	return not seated()
+end
+-- เก็บรถ: คืน true ถ้ารถเข้าการาจแล้ว
+local function storeVehicle(car)
+	local folder, remote = workspace:FindFirstChild("Vehicle_Spawners"), RS:FindFirstChild("VehicleGarageAction")
+	if not (folder and remote) then setStatus("ไม่เจอระบบเก็บรถ") return false end
+	local function gone()
+		return not car:IsDescendantOf(workspace) or car:GetAttribute("SaimaiReturning") ~= nil
+			or car:FindFirstChildWhichIsA("VehicleSeat", true) == nil
+	end
+	local function waitGone(sec)
+		local t = os.clock()
+		while not gone() and os.clock() - t < sec do task.wait(0.05) end
+		return gone()
+	end
+	if gone() then return true end
+	local best, bestDist = nil, 80 -- ระยะค้นหาจุดเก็บรถสูงสุด
+	local function away() return (best:GetPivot().Position - car:GetPivot().Position).Magnitude end
+	local from = os.clock()
+	repeat -- จุดเก็บอาจยังไม่โหลดขึ้นมา รอได้ 8 วิ
+		for _, m in ipairs(folder:GetChildren()) do
+			if m:IsA("Model") and m.Name:match("^Store%d*$") then
+				local dist = (m:GetPivot().Position - car:GetPivot().Position).Magnitude
+				if dist < bestDist then best, bestDist = m, dist end
+			end
+		end
+		if not best then
+			setStatus(("รอจุดเก็บรถโหลด... %d วิ"):format(os.clock() - from))
+			task.wait(0.5)
+		end
+	until best or os.clock() - from > 8
+	if not best then setStatus("จุดเก็บรถไม่โหลดขึ้นมา จอดไว้ก่อน") return false end
+
+	-- 1) สั่งเก็บทั้งที่นั่งอยู่ เว้น 1 วิ (ปุ่มของเกมกดได้ทุก 0.8 วิ ยิงถี่กว่านั้นอาจโดนปัดทิ้ง)
+	for try = 1, 3 do
+		setStatus(("กำลังเก็บรถ... %d/3 (ห่างจุด %d)"):format(try, away()))
+		remote:FireServer("store", best)
+		if waitGone(1.1) then return true end
+		if try < 3 and seated() and away() > 5 then -- ขยับรถเข้ากลางจุดเก็บ
+			local at, now = best:GetPivot().Position, car:GetPivot()
+			car:PivotTo(CFrame.new(Vector3.new(at.X, now.Position.Y, at.Z)) * (now - now.Position))
+			task.wait(0.4)
+		end
+	end
+	-- 2) ปุ่ม "เก็บรถเข้าการาจ" ของเกม
+	local hint = lp.PlayerGui:FindFirstChild("GarageDriveStoreHint")
+	local pill = hint and hint.Enabled and hint:FindFirstChild("StorePill", true)
+	if pill and firesignal then
+		setStatus("กำลังเก็บรถ... กดปุ่มของเกม")
+		STATS.bounded(1.5, firesignal, pill.Activated)
+		if waitGone(1.1) then return true end
+	end
+	-- 3) ลงรถก่อนแล้วสั่งเก็บจากข้างรถ
+	setStatus("กำลังเก็บรถ... ลงรถแล้วเก็บ")
+	STATS.exitCar()
+	for _ = 1, 2 do
+		remote:FireServer("store", best)
+		if waitGone(1.2) then return true end
+	end
+	local hum = humanoid()
+	pcall(function()
+		writefile("Saimai_Store.txt", ("เก็บไม่ได้ จุด %s ห่าง %.1f เบาะ %s"):format(best.Name, away(), tostring(hum and hum.SeatPart)))
+	end)
+	setStatus(("เก็บรถไม่ได้ (ห่างจุด %d) จอดไว้ก่อน ไปทำขั้นต่อไป"):format(away()))
+	return false
+end
+-- จบการขับ: เก็บรถ เก็บไม่ได้ก็จอดทิ้งไว้แล้วเดินต่อ ขากลับค่อยขึ้นคันเดิม ห้ามค้างตรงนี้
+function STATS.park()
+	local car = myCar()
+	if car then storeVehicle(car) end
+	if seated() then STATS.exitCar() end
+	carLocked = false
+	return not seated()
 end
 
 local function boardSteps(car, alive)
@@ -2143,7 +2226,7 @@ local function openShop(alive)
 	end
 	conn:Disconnect()
 	if info then return info end
-	return nil, prompt and "กดตู้แล้วร้านไม่เปิด" or "ไม่เจอตู้กด"
+	return nil, prompt and "กดตู้แล้วร้านไม่เปิด" or "ตู้ซื้อของไม่ขึ้นในแมพ (พร็อพไม่โหลด) ถ้าไม่หายให้ออกเข้าเกมใหม่"
 end
 
 local PRICE = { Water = 60, Balt = 20 }
@@ -2439,10 +2522,7 @@ local function goToSpot(alive)
 	if seated() or flat(hrp.Position, STAND_POS) > 450 then
 		if not getInCar(alive) then return false end
 		if not drive(1, alive) then return false end
-		local car = myCar()
-		if car and seated() then storeVehicle(car) end
-		if seated() then return false end
-		carLocked = false
+		if not STATS.park() then return false end
 		hrp = rootPart()
 		if not hrp then return false end
 	end
@@ -2532,7 +2612,7 @@ end
 local function sellTrip(alive, sell) -- sell=false คือไปซื้อของอย่างเดียว
 	Fish.reelIn()
 	task.wait(0.2)
-	local car
+	local parked = false
 	local hrp = rootPart()
 	-- เดินอยู่แถวร้านแล้ว ไม่ต้องเอารถ ไปขายต่อเลย
 	local nearShop = hrp and not seated() and math.min(flat(hrp.Position, SELL_POS), flat(hrp.Position, VEND_POS)) < 200
@@ -2543,13 +2623,11 @@ local function sellTrip(alive, sell) -- sell=false คือไปซื้อ�
 			if not STATS.again(alive, function() return drive(2, alive) end) then return false, "ขับไปจุดขายไม่สำเร็จ" end
 		end
 		-- เก็บรถทันทีทั้งที่ยังนั่ง แบบเดียวกับฝั่งตกปลา
-		car = myCar()
-		if car then storeVehicle(car) end
-		if seated() then return false, "เก็บรถไม่สำเร็จ" end
-		carLocked = false
+		if not STATS.park() then return false, "ลงรถไม่สำเร็จ" end
+		parked = true
 	end
 	-- เดินมาเองโดยรถยังจอดค้างแถวจุดเก็บ (เช่นหลุดจากรถก่อนเก็บ) เก็บให้เรียบร้อย
-	car = myCar()
+	local car = not parked and myCar()
 	if car and not seated() and flat(car:GetPivot().Position, Vector3.new(DEST[2].x, DEST[2].y, DEST[2].z)) < 80 then
 		storeVehicle(car)
 	end
@@ -2590,9 +2668,7 @@ local function sellTrip(alive, sell) -- sell=false คือไปซื้อ�
 	STATS.step = "กลับไปจุดตกปลา"
 	if not getInCar(alive) then return false, "เบิก/ขึ้นรถไม่สำเร็จ" end
 	if not STATS.again(alive, function() return drive(1, alive) end) then return false, "ขับกลับไม่สำเร็จ" end
-	car = myCar()
-	if car and seated() then storeVehicle(car) end
-	carLocked = false
+	STATS.park()
 	return true
 end
 
@@ -2827,7 +2903,7 @@ big.TextColor3 = C.bg
 local statusCard = card(farmPage, 130)
 local stateLabel = text(statusCard, "● หยุดอยู่", UDim2.new(1, -20, 0, 20), UDim2.fromOffset(10, 6),
 	{ Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = C.dim })
-statusLabel = text(statusCard, "พร้อม (รุ่น 26/12 ดึก)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
+statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-2)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
 local statLabel = text(statusCard, "", UDim2.new(1, -20, 0, 62), UDim2.fromOffset(10, 66),
 	{ TextColor3 = C.dim, TextSize = 11, TextYAlignment = Enum.TextYAlignment.Top })
 
@@ -2881,28 +2957,11 @@ do -- ภาพต่ำสุดสำหรับคลาวโฟน เป�
 	local okLight, Lighting = pcall(function() return game:GetService("Lighting") end)
 	if not okLight then Lighting = nil end
 	local function render(on) pcall(function() RunService:Set3dRenderingEnabled(on) end) end
-	local function strip(o)
-		if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") or o:IsA("Smoke")
-			or o:IsA("Fire") or o:IsA("Sparkles") or o:IsA("PostEffect") then
-			o.Enabled = false
-		elseif o:IsA("PointLight") or o:IsA("SpotLight") or o:IsA("SurfaceLight") then
-			o.Enabled = false
-		elseif o:IsA("Decal") then -- รวม Texture ด้วย
-			o.Transparency = 1
-		elseif o:IsA("SurfaceAppearance") then
-			o:Destroy()
-		elseif o:IsA("SpecialMesh") then
-			o.TextureId = ""
-		elseif o:IsA("Atmosphere") then
-			o.Density, o.Haze, o.Glare = 0, 0, 0
-		elseif o:IsA("Clouds") then
-			o.Enabled = false
-		elseif o:IsA("BasePart") and not o:IsA("Terrain") then
-			o.CastShadow, o.Reflectance = false, 0
-			o.Material = Enum.Material.SmoothPlastic
-			if o:IsA("MeshPart") then o.TextureID = "" end
-		end
-	end
+	-- ปิดแค่เอฟเฟกต์กับไฟ ไม่แตะพร็อพ พื้นผิว ป้าย หรือรถ (รุ่นก่อนไปลบลายพร็อพ ทำให้ของในแมพหายและรถโฮโลแกรมดูเหมือนรถจริง)
+	local EFFECT = { ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true, Sparkles = true,
+		PointLight = true, SpotLight = true, SurfaceLight = true, BloomEffect = true, BlurEffect = true,
+		SunRaysEffect = true, DepthOfFieldEffect = true, Clouds = true }
+	local function strip(o) o.Enabled = false end
 	local queue, head, started = {}, 1, false
 	local function start()
 		if started then return end
@@ -2914,7 +2973,7 @@ do -- ภาพต่ำสุดสำหรับคลาวโฟน เป�
 			local t = workspace.Terrain
 			t.WaterWaveSize, t.WaterWaveSpeed, t.WaterReflectance = 0, 0, 0
 		end)
-		local function push(o) queue[#queue + 1] = o end
+		local function push(o) if EFFECT[o.ClassName] then queue[#queue + 1] = o end end
 		for _, root in ipairs({ workspace, Lighting }) do -- Lighting อาจเป็น nil
 			pcall(function()
 				conns[#conns + 1] = root.DescendantAdded:Connect(push)
@@ -2934,7 +2993,7 @@ do -- ภาพต่ำสุดสำหรับคลาวโฟน เป�
 	end
 	local gfx, screen = setRow(""), setRow("")
 	local function show()
-		gfx.Text = CFG.lowGfx and "🖼 ภาพต่ำสุด: เปิด" or "🖼 ภาพต่ำสุด: ปิด (เข้าเกมใหม่ถึงกลับสวย)"
+		gfx.Text = CFG.lowGfx and "🖼 ลดภาพ (ปิดเอฟเฟกต์/เงา): เปิด" or "🖼 ลดภาพ: ปิด (เข้าเกมใหม่ถึงกลับ)"
 		screen.Text = CFG.no3d and "📴 จอ 3D: ปิด (ประหยัดสุด)" or "🖥 จอ 3D: เปิด"
 	end
 	gfx.Activated:Connect(function()
@@ -3027,7 +3086,7 @@ local function recover(why)
 		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s ไถ %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
 			tostring(hum.PlatformStand), tostring(hum:GetState()):gsub("Enum.HumanoidStateType.", ""),
 			tostring(os.clock() < (STATS.glideUntil or 0)))
-		note = note .. (" | รุ่น 26/12 ดึก | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
+		note = note .. (" | รุ่น 27/12-2 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
 			os.clock() - (STATS.frameAt or 0), tostring(STATS.paused()))
 		for _, k in ipairs({ "SaimaiFrozen", "SaimaiAdminFrozen", "SaimaiCuffed", "SaimaiCollectionLock", "SaimaiStreamBusy",
 			"SaimaiBampen", "SaimaiInLobby" }) do
@@ -3040,7 +3099,6 @@ local function recover(why)
 	UI.resume = true -- เริ่มต่อจากเดิม ไม่นับเป็นรอบใหม่
 	stopAll("ค้าง เริ่มใหม่ครั้งที่ " .. Guard.strikes)
 	Guard.restarting = true
-	STATS.loadAt = nil
 	if Farm.thread then pcall(task.cancel, Farm.thread) end -- ลูปเก่าที่ค้างอยู่ ตัดทิ้ง ไม่ให้ตื่นมาตีกัน
 	pcall(function() RunService:UnbindFromRenderStep("SaimaiWalk") end)
 	if hrp then hrp.Anchored = false end
