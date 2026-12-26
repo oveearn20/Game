@@ -16,6 +16,294 @@ local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
 local lp = Players.LocalPlayer
 lp:WaitForChild("PlayerGui")
+-- ====== อยู่ล็อบบี้: ทำอย่างเดียวคือหาห้องโรลเพลย์คนน้อยสุดแล้วเข้า (ข้ามห้องสตอรี่) ไม่โหลดระบบฟาร์ม ======
+if game.PlaceId == 94073499984480 then
+	local function lobby()
+		local MAX_TRY = 5
+
+		local pg = lp:WaitForChild("PlayerGui")
+		local env = genv
+		if env.SaimaiStop then task.spawn(pcall, env.SaimaiStop) end
+		if env.JoinRoomStop then pcall(env.JoinRoomStop) end
+
+		local log, conns, run = {}, {}, 0
+		local gui = Instance.new("ScreenGui")
+		gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "JoinRoom", false, 9999
+		gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+		local info = Instance.new("TextLabel")
+		info.Size, info.Position = UDim2.fromOffset(268, 64), UDim2.new(1, -278, 0, 10)
+		info.BackgroundColor3, info.TextColor3 = Color3.fromRGB(11, 18, 32), Color3.fromRGB(232, 242, 255)
+		info.TextWrapped, info.TextSize = true, 13
+		info.Text = "กำลังเริ่ม..."
+		info.Parent = gui
+
+		local function say(t)
+			log[#log + 1] = os.date("%X ") .. t
+			info.Text = t
+		end
+
+		-- ===== อ่านหน้าเลือกห้อง =====
+		local function browser() return pg:FindFirstChild("SaimaiRoomBrowser") end
+		local function page()
+			local b = browser()
+			local s = b and b:FindFirstChild("Scroll")
+			return s and s:FindFirstChild("Page")
+		end
+		local function find(root, ...)
+			for _, name in ipairs({ ... }) do root = root and root:FindFirstChild(name) end
+			return root
+		end
+		local function texts(root)
+			local out = {}
+			for _, d in ipairs(root and root:GetDescendants() or {}) do
+				if d:IsA("TextLabel") or d:IsA("TextButton") then out[#out + 1] = d.Text end
+			end
+			return out
+		end
+		-- การ์ดห้อง: เลขห้องจาก "RP #02", จำนวนคนจากวงกลม, สตอรี่จากคำบนการ์ด
+		local function readRooms()
+			local list = {}
+			local rooms = find(page(), "Rooms")
+			for _, card in ipairs(rooms and rooms:GetChildren() or {}) do
+				local join = card:FindFirstChild("JoinButton")
+				if join then
+					local id, story
+					for _, t in ipairs(texts(card)) do
+						id = id or tonumber(t:match("^RP #0*(%d+)"))
+						if t:find("สตอรี่", 1, true) or t:lower():find("story", 1, true) then story = true end
+					end
+					local count
+					for _, t in ipairs(texts(find(card, "FillRing"))) do count = count or tonumber(t:match("^(%d+)$")) end
+					local label = join:FindFirstChildWhichIsA("TextLabel", true)
+					local at = card.AbsolutePosition
+					if id and count then
+						list[#list + 1] = { id = id, count = count, story = story, join = join, label = label and label.Text or "",
+							open = join.Active ~= false and label ~= nil and label.Text == "เข้าร่วม", x = at.X, y = at.Y }
+					end
+				end
+			end
+			table.sort(list, function(a, b)
+				if a.y ~= b.y then return a.y < b.y end
+				return a.x < b.x
+			end)
+			return list
+		end
+		local function sorted(list)
+			for i = 2, #list do
+				if list[i].count < list[i - 1].count then return false end
+			end
+			return #list > 1
+		end
+
+		-- ===== กดปุ่มของเกม =====
+		local function press(btn)
+			if not btn then return false end
+			if firesignal then
+				task.spawn(pcall, firesignal, btn.Activated)
+				return true
+			end
+			if getconnections then
+				for _, c in ipairs(getconnections(btn.Activated)) do task.spawn(pcall, function() c:Fire() end) end
+				return true
+			end
+			return false
+		end
+		local function waitFor(my, sec, cond)
+			local t = os.clock()
+			while run == my and os.clock() - t < sec do
+				local ok, v = pcall(cond)
+				if ok and v then return v end
+				task.wait(0.2)
+			end
+			return nil
+		end
+
+		-- ===== ฟังผลจากเกม (ฟังอย่างเดียว) =====
+		local answer
+		local queued = false
+		local remote = RS:FindFirstChild("SaimaiRoomRemote")
+		if remote then
+			conns[#conns + 1] = remote.OnClientEvent:Connect(function(kind, data)
+				if type(kind) == "table" then kind, data = kind.kind or kind.type, kind end
+				if kind == "rpError" or kind == "rpRetry" then answer = { kind = kind, data = type(data) == "table" and data or {} } end
+				local out = {}
+				for k, v in pairs(type(data) == "table" and data or {}) do
+					out[#out + 1] = tostring(k) .. "=" .. (type(v) == "table" and "{" .. #v .. "}" or tostring(v))
+					if #out >= 12 then break end
+				end
+				if #log < 400 then log[#log + 1] = os.date("%X ") .. "IN " .. tostring(kind) .. " " .. table.concat(out, ", ") end
+			end)
+		end
+		pcall(function()
+			conns[#conns + 1] = game:GetService("TeleportService").TeleportInitFailed:Connect(function(who, result, msg)
+				if who == lp then answer = { kind = "teleport", data = { message = tostring(result) .. " " .. tostring(msg) } } end
+			end)
+		end)
+
+		-- ===== ขั้นตอนหลัก =====
+		local function start()
+			run += 1
+			local my = run
+			say("รอหน้าเลือกห้อง...")
+			if not waitFor(my, 25, function() return page() end) then return say("ไม่เจอหน้าเลือกห้อง") end
+			if not browser().Enabled then
+				local open = find(RS, "SaimaiUI", "OpenServerSelect")
+				if open then open:Fire() end
+				if not waitFor(my, 6, function() return browser().Enabled end) then return say("เปิดหน้าเลือกห้องไม่ได้ เปิดเองแล้วกดเริ่มใหม่") end
+			end
+
+			say("เลือกโหมดโรลเพลย์...")
+			local rp = find(page(), "Roleplay")
+			local function ready() return #readRooms() > 0 end -- นับเฉพาะการ์ด RP
+			for _ = 1, 3 do
+				if ready() then break end
+				press(rp)
+				waitFor(my, 7, ready)
+			end
+			if run ~= my then return end
+			if not ready() then
+				local pill = rp and find(rp, "ModePill")
+				say("ห้องโรลเพลย์ไม่ขึ้น (" .. (pill and pill.Text or "?") .. ") ไอดีนี้อาจไม่มียศ WhiteList")
+				return "stop"
+			end
+
+			say("เรียงห้องคนน้อยขึ้นก่อน...")
+			press(find(page(), "Toolbar", "Segmented", "Row", "free"))
+			waitFor(my, 4, function() return sorted(readRooms()) end)
+
+			-- เปิดดูห้องเพิ่มจนมีห้องที่เข้าได้ให้เลือกพอ (ถ้าเรียงไม่สำเร็จ จะเปิดดูให้ครบทุกห้อง)
+			local bad = {}
+			local function choices(list)
+				local out = {}
+				for _, r in ipairs(list) do
+					if r.open and not r.story and not bad[r.id] then out[#out + 1] = r end
+				end
+				table.sort(out, function(a, b)
+					if a.count ~= b.count then return a.count < b.count end
+					return a.id < b.id
+				end)
+				return out
+			end
+			local function load()
+				for _ = 1, 9 do
+					local list = readRooms()
+					if #choices(list) >= 5 and sorted(list) then return end
+					local more = find(page(), "More")
+					if run ~= my or not (more and more.Visible) then return end
+					press(more)
+					waitFor(my, 3, function() return #readRooms() > #list end)
+					if #readRooms() <= #list then return end
+				end
+			end
+
+			for try = 1, MAX_TRY do
+				load()
+				if run ~= my then return end
+				local list = readRooms()
+				local pick = choices(list)
+				if try == 1 then
+					local story = 0
+					for _, r in ipairs(list) do
+						if r.story then story += 1 end
+					end
+					log[#log + 1] = ("อ่านได้ %d ห้อง สตอรี่ %d เข้าได้ %d เรียงแล้ว=%s"):format(#list, story, #pick, tostring(sorted(list)))
+					for i = 1, math.min(10, #list) do
+						local r = list[i]
+						log[#log + 1] = ("  #%d คน %d สตอรี่=%s ปุ่ม=%s"):format(r.id, r.count, tostring(r.story == true), r.label)
+					end
+				end
+				if #pick == 0 then return say("ไม่มีห้องที่เข้าได้ (ไม่นับห้องสตอรี่)") end
+				-- คนน้อยเท่ากันหลายห้อง: สุ่ม จะได้ไม่ไปกองห้องเดียวกันทุกไอดี
+				local same = {}
+				for _, r in ipairs(pick) do if r.count == pick[1].count then same[#same + 1] = r end end
+				local room = same[math.random(#same)]
+				answer = nil
+				say(("เข้าห้อง #%d (%d คน) ครั้งที่ %d/%d"):format(room.id, room.count, try, MAX_TRY))
+				-- เข้าห้องแล้วให้สคริปต์ฟาร์มโหลดต่อเองในแมพฟาร์ม (ตั้งครั้งเดียว)
+				if not queued then
+					local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+					local has, yes = pcall(function() return isfile("Saimai_Main.lua") end)
+					if q and has and yes then
+						queued = pcall(q, 'loadstring(readfile("Saimai_Main.lua"))()')
+					end
+					log[#log + 1] = "โหลดฟาร์มต่อหลังเข้าห้อง: " .. (queued and "ตั้งแล้ว" or "ตัวรันไม่รองรับ ต้องรันเองในแมพ")
+				end
+				press(room.join)
+				local got = waitFor(my, 20, function() return answer end)
+				if run ~= my then return end
+				if got and got.kind == "rpRetry" then -- เกมจะลองใหม่ให้เอง รอมันก่อน
+					say(("เกมกำลังลองเข้าห้อง #%d ซ้ำให้เอง..."):format(room.id))
+					answer = nil
+					got = waitFor(my, (tonumber(got.data.seconds) or 5) + 25, function()
+						return answer and answer.kind ~= "rpRetry" and answer or nil
+					end)
+					if run ~= my then return end
+				end
+				bad[room.id] = true
+				say(("ห้อง #%d เข้าไม่ได้: %s"):format(room.id, got and tostring(got.data.message or got.data.reason or got.kind) or "เกมไม่ตอบ"))
+				task.wait(3)
+				if run ~= my then return end
+			end
+			say("ลองครบ " .. MAX_TRY .. " ห้องแล้วยังเข้าไม่ได้ กดคัดลอก log ส่งมา")
+		end
+
+		local function button(label, row, fn)
+			local b = Instance.new("TextButton")
+			b.Size, b.Position = UDim2.fromOffset(268, 32), UDim2.new(1, -278, 0, 78 + row * 36)
+			b.BackgroundColor3, b.TextColor3 = Color3.fromRGB(56, 139, 253), Color3.fromRGB(255, 255, 255)
+			b.Text, b.TextSize = label, 13
+			b.Parent = gui
+			b.Activated:Connect(fn)
+			return b
+		end
+		local function go()
+			task.spawn(function()
+				-- เข้าไม่ได้: พัก 60 วิแล้วหาใหม่ ไม่เกิน 3 รอบ
+				for round = 1, 3 do
+					local ok, res = pcall(start)
+					if not ok then say("พลาด: " .. tostring(res)) end
+					if res == "stop" or round == 3 then return end
+					local my = run
+					for left = 60, 1, -1 do
+						task.wait(1)
+						if run ~= my then return end
+						if left % 10 == 0 then info.Text = ("ยังเข้าไม่ได้ หาห้องใหม่ในอีก %d วิ"):format(left) end
+					end
+				end
+			end)
+		end
+		button("▶ เข้าห้องคนน้อยสุด", 0, go)
+		button("■ หยุด", 1, function()
+			run += 1
+			say("หยุดแล้ว")
+		end)
+		button("📋 คัดลอก log", 2, function()
+			local out = table.concat(log, "\n")
+			pcall(writefile, "JoinRoom.txt", out)
+			local copy = setclipboard or toclipboard
+			info.Text = (copy and pcall(copy, out)) and "คัดลอกแล้ว" or "คัดลอกไม่ได้ ดู JoinRoom.txt"
+		end)
+		env.JoinRoomStop = function()
+			run += 1
+			for _, c in ipairs(conns) do c:Disconnect() end
+			gui:Destroy()
+		end
+		button("✖ ปิด", 3, env.JoinRoomStop)
+
+		-- เพิ่งโดนระบบของเกมเตะ: ไม่เข้าใหม่เอง รอให้คนกดเอง
+		local kickedAt
+		pcall(function() kickedAt = tonumber(readfile("Saimai_Kicked.txt")) end)
+		local ago = kickedAt and (os.time() - kickedAt) / 60
+		if ago and ago >= 0 and ago < 60 then
+			say(("โดนเกมเตะเมื่อ %d นาทีก่อน ไม่เข้าห้องเอง ถ้าจะเข้ากด ▶"):format(ago))
+		else
+			go()
+		end
+	end
+	lobby()
+	return
+end
+if genv.JoinRoomStop then pcall(genv.JoinRoomStop) end
 do -- รันเองหลังเข้าเกมใหม่: รอรีโมตที่ต้องใช้ให้มาครบก่อน (รวมไม่เกิน 40 วิ)
 	local t = os.clock()
 	for _, name in ipairs({ "RPSet2", "SaimaiVending", "SaimaiFarmSell", "VehicleGarageAction" }) do
@@ -225,7 +513,7 @@ if env.AutoFishStop then pcall(env.AutoFishStop) end
 
 local CFG_FILE = "Saimai_Config.json"
 -- ค่าเริ่มต้น ปรับแล้วจะจำไว้ในไฟล์ ใช้ต่อรอบหน้า
-local CFG = { lowGfx = true, no3d = false, carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
+local CFG = { eco = true, lowGfx = true, no3d = false, carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
 	winX = 70, winY = -165, bubX = 14, bubY = -25, mini = false, auto = false, ver = 2 }
 pcall(function()
 	local saved = HttpService:JSONDecode(readfile(CFG_FILE))
@@ -2485,6 +2773,11 @@ local function atSpot(tolerance)
 		and math.abs(hrp.Position.Y - STAND_POS.Y) < 3
 end
 
+function STATS.wake() -- จะเริ่มเดิน เปิดภาพกลับทันที ไม่รอรอบตรวจ
+	STATS.weAnchored = false
+	if STATS.power then pcall(STATS.power) end
+end
+
 -- ตกน้ำ/ตกจากขอบ: กระโดดขึ้นเองก่อน 3 วิ ไม่ขึ้นค่อยวาปทีเดียวกลับจุดยืน (ไม่ลากตัว) ห่างกันอย่างน้อย 60 วิ
 function STATS.climb(alive)
 	local function fallen()
@@ -2518,6 +2811,7 @@ end
 
 -- ไปให้ถึงจุดตกปลา จากที่ไหนก็ได้
 local function resetToSpot(alive)
+	STATS.wake()
 	noclip(false)
 	applyNear() -- มีคนยืนจุดเรา ย้ายจุดก่อน ไม่แย่ง
 	STATS.climb(alive)
@@ -2526,6 +2820,7 @@ local function resetToSpot(alive)
 end
 
 local function goToSpot(alive)
+	STATS.wake()
 	applyNear()
 	local hrp = rootPart()
 	if not hrp then return false end
@@ -2616,6 +2911,7 @@ function STATS.again(alive, fn) -- ลองขั้นเดิมซ้ำ 3 
 end
 local function sellTrip(alive, sell) -- sell=false คือไปซื้อของอย่างเดียว
 	Fish.reelIn()
+	STATS.wake()
 	task.wait(0.2)
 	local parked = false
 	local hrp = rootPart()
@@ -2908,7 +3204,7 @@ big.TextColor3 = C.bg
 local statusCard = card(farmPage, 130)
 local stateLabel = text(statusCard, "● หยุดอยู่", UDim2.new(1, -20, 0, 20), UDim2.fromOffset(10, 6),
 	{ Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = C.dim })
-statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-4)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
+statusLabel = text(statusCard, "พร้อม (รุ่น 27/12-6)", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 28), { TextWrapped = true, TextColor3 = C.text })
 local statLabel = text(statusCard, "", UDim2.new(1, -20, 0, 62), UDim2.fromOffset(10, 66),
 	{ TextColor3 = C.dim, TextSize = 11, TextYAlignment = Enum.TextYAlignment.Top })
 
@@ -2996,8 +3292,20 @@ do -- ภาพต่ำสุดสำหรับคลาวโฟน เป�
 			if head > #queue and head > 1 then queue, head = {}, 1 end
 		end)
 	end
-	local gfx, screen = setRow(""), setRow("")
+	local ecoBtn, gfx, screen = setRow(""), setRow(""), setRow("")
+	-- โหมดประหยัด: ยืนตกปลา (กว่า 90% ของเวลา) ปิดภาพ 3D + 15 FPS พอจะเดิน/ขับ/ขายค่อยเปิดกลับ 30 FPS
+	local applied
+	function STATS.power()
+		if not CFG.eco and not applied then return end
+		STATS.resting = CFG.eco and Farm.on and STATS.weAnchored == true and healthy()
+		local state = STATS.resting and "rest" or "work"
+		if applied == state then return end
+		applied = state
+		render(not (STATS.resting or CFG.no3d))
+		pcall(function() setfpscap(STATS.resting and 15 or (CFG.lowGfx or CFG.eco) and 30 or 60) end)
+	end
 	local function show()
+		ecoBtn.Text = "🔋 ประหยัด CPU (ตกปลา = ปิดภาพ + 15 FPS): " .. (CFG.eco and "เปิด" or "ปิด")
 		gfx.Text = CFG.lowGfx and "🖼 ลดภาพ (ปิดเอฟเฟกต์/เงา): เปิด" or "🖼 ลดภาพ: ปิด (เข้าเกมใหม่ถึงกลับ)"
 		screen.Text = CFG.no3d and "📴 จอ 3D: ปิด (ประหยัดสุด)" or "🖥 จอ 3D: เปิด"
 	end
@@ -3006,7 +3314,20 @@ do -- ภาพต่ำสุดสำหรับคลาวโฟน เป�
 		if CFG.lowGfx then start() end
 		show()
 	end)
-	screen.Activated:Connect(function() CFG.no3d = not CFG.no3d; saveCfg(); render(not CFG.no3d); show() end)
+	ecoBtn.Activated:Connect(function()
+		CFG.eco = not CFG.eco
+		saveCfg()
+		applied = applied or "work"
+		if applied == "work" then applied = "" end
+		STATS.power()
+		show()
+	end)
+	screen.Activated:Connect(function()
+		CFG.no3d = not CFG.no3d
+		saveCfg()
+		render(not (CFG.no3d or STATS.resting))
+		show()
+	end)
 	show()
 	if CFG.lowGfx then start() end
 	if CFG.no3d then render(false) end
@@ -3091,7 +3412,7 @@ local function recover(why)
 		note = note .. (" | เร็ว %.1f ตรึง %s ล้ม %s ท่า %s พลัง %s ห้ามวิ่ง %s"):format(hum.WalkSpeed, tostring(hrp.Anchored),
 			tostring(hum.PlatformStand), tostring(hum:GetState()):gsub("Enum.HumanoidStateType.", ""),
 			tostring(lp:GetAttribute("Stamina")), tostring(STATS.noRun))
-		note = note .. (" | รุ่น 27/12-4 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
+		note = note .. (" | รุ่น 27/12-6 | ช่วง %s คุมเฟรมล่าสุด %.0f วิ รอแมพ %s"):format(tostring(STATS.phase),
 			os.clock() - (STATS.frameAt or 0), tostring(STATS.paused()))
 		for _, k in ipairs({ "SaimaiFrozen", "SaimaiAdminFrozen", "SaimaiCuffed", "SaimaiCollectionLock", "SaimaiStreamBusy",
 			"SaimaiBampen", "SaimaiInLobby" }) do
@@ -3213,6 +3534,7 @@ local function checkDisconnect()
 		if CFG.auto then rejoin("หลุดจากเซิร์ฟ (" .. code .. ")") end
 	elseif not Guard.kicked then
 		Guard.kicked = true
+		pcall(function() writefile("Saimai_Kicked.txt", tostring(os.time())) end) -- ล็อบบี้จะไม่เข้าห้องเองใน 60 นาที
 		CFG.auto = false
 		saveCfg()
 		stopAll("โดนออกจากเกม ไม่เข้าใหม่เอง: " .. text:sub(1, 120))
@@ -3258,20 +3580,29 @@ local function guardLoop(id)
 		local okGuard, guardErr = pcall(guardStep)
 		if not okGuard then warn("[Saimai] ตัวเฝ้าพลาด: " .. tostring(guardErr)) end
 		pcall(refreshState)
+		pcall(STATS.power)
 		tick += 1
+		if tick % 4 == 0 then -- วัด FPS และแรมไว้เทียบ
+			local now = os.clock()
+			STATS.fps = STATS.fpsAt and math.floor((STATS.frames or 0) / math.max(now - STATS.fpsAt, 0.1) + 0.5) or nil
+			STATS.fpsAt, STATS.frames = now, 0
+			pcall(function() STATS.ram = math.floor(game:GetService("Stats"):GetTotalMemoryUsageMb()) end)
+		end
 		if tick % 10 == 0 then pcall(checkDisconnect) end
 		if tick % 20 == 0 then pcall(UI.notePads) end
 		pcall(function() statLabel.Text = ((Farm.on and STATS.step and ("▶ " .. STATS.step .. "  ·  ปลาในกระเป๋า " .. fishCount() .. "\n") or "") .. "🐟 ได้ %d  หลุด %d%s\n⏱ %02d:%02d\nเหยื่อ %d   💧 %d   🍚 %d%%"):format(
 			Fish.got, Fish.lost, STATS.moneyLine(), elapsed // 3600, elapsed % 3600 // 60,
-			bag("Balt"), bag("Water"), hunger()) end)
+			bag("Balt"), bag("Water"), hunger())
+			.. ("\n%s🧠 %s MB · %s FPS"):format(STATS.resting and "🔋 " or "", STATS.ram or "-", STATS.fps or "-") end)
 
-		task.wait(0.5)
+		task.wait(STATS.resting and 1 or 0.5) -- ตอนยืนตกปลาตรวจห่างขึ้น
 	end
 end
 task.spawn(guardLoop, 1)
 -- เฝ้าตัวเฝ้าอีกชั้น ผูกกับเฟรมเกมโดยตรง (ไม่มีจุดรอ จึงค้างไม่ได้)
 conns[#conns + 1] = RunService.Heartbeat:Connect(function()
 	local now = os.clock()
+	STATS.frames = (STATS.frames or 0) + 1
 	if now - STATS.guardBeat > 8 and gui.Parent then
 		STATS.guardId, STATS.guardBeat = STATS.guardId + 1, now
 		task.spawn(guardLoop, STATS.guardId)
@@ -3532,8 +3863,8 @@ end)
 		local body = { allowed_mentions = { parse = {} }, embeds = { {
 			title = (bad and "🔴 ไม่ทำงาน · " or "🟢 กำลังทำงาน · ") .. lp.Name,
 			color = bad and 0xED4245 or 0x57F287,
-			description = ("%s\n🎒 ปลา %d  🪱 %d  💧 %d  🍚 %d%%%s\nอัปเดต <t:%d:R>"):format(
-				why, fishCount(), bag("Balt"), bag("Water"), hunger(), STATS.moneyLine(), os.time()),
+			description = ("%s\n🎒 ปลา %d  🪱 %d  💧 %d  🍚 %d%%%s\n🧠 %s MB · %s FPS\nอัปเดต <t:%d:R>"):format(
+				why, fishCount(), bag("Balt"), bag("Water"), hunger(), STATS.moneyLine(), STATS.ram or "-", STATS.fps or "-", os.time()),
 		} } }
 		if cardId ~= "" then
 			if call("PATCH", url .. "/messages/" .. cardId, body) then return end
@@ -3550,7 +3881,7 @@ end)
 		while gui.Parent do
 			local bad = not running() or stateLabel.TextColor3 == C.red
 			local wait = os.clock() - last
-			if wait >= 30 or (bad ~= wasBad and wait >= 8) then
+			if wait >= 60 or (bad ~= wasBad and wait >= 8) then
 				last, wasBad = os.clock(), bad
 				pcall(statusCard)
 			end
@@ -3566,7 +3897,7 @@ end)
 			local now = os.clock()
 			local red = running() and stateLabel.TextColor3 == C.red
 			if share and (now >= nextBoard or (red ~= wasRed and now - lastBoard >= 15)) then
-				wasRed, lastBoard, nextBoard = red, now, now + 55 + math.random() * 10
+				wasRed, lastBoard, nextBoard = red, now, now + 110 + math.random() * 20
 				local sentOk, updated = pcall(updateBoard)
 				if sentOk and updated then
 					warned = false
@@ -3661,6 +3992,7 @@ local function shutdown()
 	if Farm.thread then pcall(task.cancel, Farm.thread) end
 	pcall(STATS.release)
 	pcall(function() RunService:Set3dRenderingEnabled(true) end)
+	pcall(function() setfpscap(60) end)
 	stopAll()
 	Fish.destroy()
 	idleConn:Disconnect()
