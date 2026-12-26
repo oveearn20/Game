@@ -30,7 +30,7 @@ if gen ~= genv.SaimaiGen then return end
 -- พิกัดจากตาราง MapPOIs ของเกม
 local DEST = {
 	{ key = "fish", label = "🎣 จุดตกปลา", x = 7123.21, y = 637.00, z = -152.72 }, -- จุดเก็บรถตกปลา (พิกัดจริง)
-	{ key = "sell", label = "฿ Economy (ขายของ)", x = 4701.92, y = 638.26, z = -384.07 }, -- จุดขาย (พิกัดจริง)
+	{ key = "sell", label = "฿ Economy (ขายของ)", x = 4630.2, y = 637.20, z = -397.0 }, -- จุดเก็บรถฝั่งขาย (Store11)
 }
 
 -- ====== อัดเส้นเอง ======
@@ -170,6 +170,25 @@ for _, d in ipairs(DEST) do
 	end
 	if r then savedRoutes[d.key] = r end
 end
+do -- จุดเก็บ/เบิกรถฝั่งขายใหม่: ต่อเส้นขายเข้า Store11 และต่อเส้นกลับจาก Spawner11
+	local west = { Vector3.new(4690, 635.4, -400), Vector3.new(4660, 635.4, -398.5), Vector3.new(4630.2, 635.4, -397) }
+	local sell, pad = savedRoutes.sell, Vector3.new(4630.2, 635.4, -397)
+	if sell and (sell[#sell] - pad).Magnitude > 15 then
+		local turn = Vector3.new(4701.6, 635.4, -403.3) -- จุดเลี้ยวเข้าฝั่งตะวันตก
+		for i = #sell, math.max(1, #sell - 30), -1 do
+			if (sell[i] - turn).Magnitude < 8 then
+				while #sell > i do table.remove(sell) end
+				break
+			end
+		end
+		for _, v in ipairs(west) do sell[#sell + 1] = v end
+	end
+	local back = savedRoutes.fish
+	if back and (back[1] - pad).Magnitude > 40 then
+		local lead = { Vector3.new(4627.5, 635.4, -456), Vector3.new(4629, 635.4, -427), pad, west[2], west[1] }
+		for i, v in ipairs(lead) do table.insert(back, i, v) end
+	end
+end
 
 -- ====== หมุด GPS ของเกม ======
 local function setGameWaypoint(x, z)
@@ -242,8 +261,8 @@ local function saveCfg() pcall(function() writefile(CFG_FILE, HttpService:JSONEn
 
 local BAIT_TARGET, WATER_MIN, WATER_TARGET = 100, 10, 20
 local STAND_POS = Vector3.new(7244.96, 636.72, -82.33) -- จุดยืนตกปลา
-local SELL_POS = Vector3.new(4688, 637, -331) -- หน้าเคาน์เตอร์ขาย
-local VEND_POS = Vector3.new(4653.3, 637.2, -367.1) -- ตู้กด
+local SELL_POS = Vector3.new(4702.5, 637.2, -320.7) -- จุดที่เกมรับซื้อ (จาก SellSpy/SellTest 26/12)
+local VEND_POS = Vector3.new(4648.0, 637.2, -346.6) -- ตู้กด (พิกัด 26/12)
 local CAR_SLOT = "Car:1" -- ถ้าเบิกผิดคันให้เปลี่ยนเป็น "Car:2"
 local SPOTS = { "ปลา" }
 local STATS = { trips = 0, earned = 0, sales = 0, marks = {}, roundFish = 0 }
@@ -1545,31 +1564,29 @@ local function tapSeat(car)
 	if tap then tap:FireServer() end
 end
 
-local function exitAndLock(car, alive)
-	local remotes = car:FindFirstChild("Remotes")
-	local exit = remotes and remotes:FindFirstChild("ExitSeat")
-	for _ = 1, 3 do
-		if not seated() then break end
-		if exit then exit:FireServer() else humanoid().Sit = false end
-		waitFor(function() return not seated() end, 1.2, alive)
-	end
-	if seated() then freeBody() end
-	if seated() then return false end
-	task.wait(0.3)
-	lockToggle()
-	carLocked = true
-	return true
-end
-
 local function boardSteps(car, alive)
 	local seat = driverSeat(car)
 	if not seat then return false end
 	-- ยืนข้างคนขับก่อน แล้วค่อยลองเข้าตรงเบาะ
-	for attempt, offset in ipairs({ -4, 0, -6 }) do
+	-- รถอยู่ตรงหน้า: กดเบาะเลยก่อน ไม่ต้องเดินอ้อม
+	local me = rootPart()
+	if me and not seated() and flat(me.Position, seat.Position) < 14 then
+		if carLocked then lockToggle(); carLocked = false; task.wait(0.4) end
+		tapSeat(car)
+		if waitFor(driverSeated, 1.2, alive) and driverSeated() then return true end
+	end
+	for attempt, offset in ipairs({ -4, 4, -6 }) do
 		if not (alive() and car.Parent) then return false end
 		if driverSeated() then return true end
 		if seated() then freeBody(); task.wait(0.5) end -- นั่งผิดเบาะ ลุกก่อน
-		walkTo(seat.Position + seat.CFrame.RightVector * offset, "ประตูคนขับ", alive, 3)
+		local door = seat.Position + seat.CFrame.RightVector * offset
+		me = rootPart()
+		if me and flat(me.Position, door) < 40 then
+			-- ใกล้แล้ว ข้ามไปข้างประตูตรง ๆ จะได้ไม่ติดท้ายรถ
+			hop(Vector3.new(door.X, me.Position.Y, door.Z), alive)
+		else
+			walkTo(door, "ประตูคนขับ", alive, 3)
+		end
 		local hrp = rootPart()
 		if not hrp then return false end
 		if flat(hrp.Position, seat.Position) < 14 then
@@ -1754,6 +1771,7 @@ local PADS = {
 -- แมพโหลดเฉพาะรอบตัว จุดที่อยู่ไกลจะมองไม่เห็น จึงจำพิกัดทุกจุดที่เคยผ่านไว้
 local padMemo = {
 	Spawner4 = { 7149.5, 635.5, -274.2 }, Spawner6 = { 6449.4, 635.6, -277.4 }, Impound5 = { 6509.1, 635.6, -277.5 },
+	Spawner11 = { 4627.1, 635.7, -456.7 }, -- จุดเบิกรถฝั่งขาย
 	Impound99 = { 4874.9, 635.6, -1422.6 }, -- จุดพาวสำรอง (พิกัดต้นเส้นที่อัดไว้)
 }
 pcall(function()
@@ -1870,14 +1888,14 @@ local function spawnCar(alive, replace, kind) -- replace=true คือคัน
 
 	if not fresh() then
 	setStatus("เปิดเมนู" .. pad.label .. "...")
-	local openBtn
-	waitFor(function() openBtn = guiAt({ "SaimaiGarageTouch", "OpenGarage" }) return shownGui(openBtn) end, 2, alive)
-	if shownGui(openBtn) then pressGui(openBtn, menuOpen, alive, true) end
-	if not menuOpen() then pressPrompt(best, menuOpen, alive) end
+	-- ยิงรีโมตเปิดหน้าต่างก่อน (ผู้เล่นยืนยันว่าเปิดได้) ไม่ขึ้นค่อยกดจอ / prompt
+	remote:FireServer("open_pad", best)
+	waitFor(menuOpen, 3, alive)
 	if not menuOpen() then
-		remote:FireServer("open_pad", best)
-		waitFor(menuOpen, 3, alive)
+		local openBtn = guiAt({ "SaimaiGarageTouch", "OpenGarage" })
+		if shownGui(openBtn) then pressGui(openBtn, menuOpen, alive, true) end
 	end
+	if not menuOpen() then pressPrompt(best, menuOpen, alive) end
 
 	carLocked = false
 	local button = spawnButton()
@@ -1977,7 +1995,9 @@ function getInCar(alive)
 			local at = car:GetPivot().Position
 			lost = car == UI.ghost or flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.Position.Y) >= 60 or inWater(car)
 		end
-		if car and hrp and not lost and tries % 4 < 3 then
+		local beside = car and hrp and not lost and flat(car:GetPivot().Position, hrp.Position) < 60
+		-- รถอยู่ตรงหน้า: ขึ้นคันเดิมอย่างเดียว ห้ามรีบไปเบิก/พาว (เกิน 10 รอบถือว่าคันเสียจริง)
+		if car and hrp and not lost and (tries % 4 < 3 or (beside and tries < 10)) then
 			ok = board(car, alive) -- รถยังอยู่ ใช้คันเดิม
 		elseif (UI.pound or spawnFails >= 1) and canPound() then
 			-- จุดเบิกไม่มีรถให้ = รถอยู่พาวด์ (คันที่ค้างอยู่ไกล ๆ ก็พาวกลับได้ถ้าไม่มีคนนั่ง)
@@ -2047,7 +2067,7 @@ local function drive(i, alive)
 			if not driverSeated() then
 				thrown += 1
 				setStatus("หลุดจากรถ กลับไปหารถ...")
-				if thrown >= 2 then UI.ghost = car end -- หลุดซ้ำ ถือว่าคันนี้เสีย เบิกใหม่
+				if thrown >= 4 then UI.ghost = car end -- หลุดซ้ำ ถือว่าคันนี้เสีย เบิกใหม่
 				task.wait(1.5)
 			end
 		else
@@ -2481,21 +2501,22 @@ local function sellTrip(alive, sell) -- sell=false คือไปซื้อ�
 	local hrp = rootPart()
 	-- เดินอยู่แถวร้านแล้ว ไม่ต้องเอารถ ไปขายต่อเลย
 	local nearShop = hrp and not seated() and math.min(flat(hrp.Position, SELL_POS), flat(hrp.Position, VEND_POS)) < 200
-	if not nearShop and seated() and flat(hrp.Position, Vector3.new(DEST[2].x, DEST[2].y, DEST[2].z)) < 60 then
-		-- ถึงจุดขายแล้วแต่ยังนั่งรถอยู่ ลงเลย
+	local atPad = seated() and flat(hrp.Position, Vector3.new(DEST[2].x, DEST[2].y, DEST[2].z)) < 60
+	if atPad or not nearShop then
+		if not atPad then
+			if not getInCar(alive) then return false, "เบิก/ขึ้นรถไม่สำเร็จ" end
+			if not STATS.again(alive, function() return drive(2, alive) end) then return false, "ขับไปจุดขายไม่สำเร็จ" end
+		end
+		-- เก็บรถทันทีทั้งที่ยังนั่ง แบบเดียวกับฝั่งตกปลา
 		car = myCar()
-		if not (car and exitAndLock(car, alive)) then return false, "ลงรถไม่สำเร็จ" end
-	elseif not nearShop then
-		if not getInCar(alive) then return false, "เบิก/ขึ้นรถไม่สำเร็จ" end
-		car = myCar()
-		if not car then return false, "ไม่เจอรถ" end
-		if not STATS.again(alive, function() return drive(2, alive) end) then return false, "ขับไปจุดขายไม่สำเร็จ" end
-		if not exitAndLock(car, alive) then return false, "ลงรถไม่สำเร็จ" end
+		if car then storeVehicle(car) end
+		if seated() then return false, "เก็บรถไม่สำเร็จ" end
+		carLocked = false
 	end
 	-- เช็กกระเป๋าอีกรอบตรงจุดนี้: มีปลาค่อยไปขาย ไม่มีก็ไปซื้อเลย
 	if sell and fishCount() > 0 then
 		STATS.step = "ขายปลา"
-		if not STATS.again(alive, function() return walkTo(SELL_POS, "เคาน์เตอร์ขาย", alive, 3) end) then return false, "เดินไปขายไม่ถึง" end
+		if not STATS.again(alive, function() return walkTo(SELL_POS, "เคาน์เตอร์ขาย", alive, 2) end) then return false, "เดินไปขายไม่ถึง" end
 		if not sellAll() and fishCount() > 0 then
 			setStatus("ขายไม่ผ่าน ขยับเข้าใกล้แล้วลองใหม่")
 			task.wait(2)
