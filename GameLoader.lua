@@ -14,7 +14,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 28/12-6 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 28/12-7 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1273,7 +1273,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "28/12-6" }
+local Kit = { conns = {}, tints = {}, VERSION = "28/12-7" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -7114,6 +7114,53 @@ refreshBig()
 end
 end)
 end
+
+
+task.spawn(function()
+local env = (getgenv and getgenv()) or _G
+local mine = env.SaimaiGen
+local exp = env.JustHubExpiry
+if exp == nil then
+local ok, txt = pcall(readfile, "Saimai_KeyExpiry.txt")
+if ok and type(txt) == "string" then exp = tonumber(txt) or (txt:find("unknown", 1, true) and 0) or nil end
+end
+if exp == nil then return end
+local host
+pcall(function() host = gethui and gethui() end)
+if not host then pcall(function() host = game:GetService("CoreGui") end) end
+local function make(parent)
+local old = parent:FindFirstChild("SaimaiKeyTime")
+if old then old:Destroy() end
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.DisplayOrder, gui.IgnoreGuiInset = "SaimaiKeyTime", false, 999999, true
+local label = Instance.new("TextLabel")
+label.AnchorPoint, label.Position, label.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 4), UDim2.fromOffset(230, 22)
+label.BackgroundColor3, label.BackgroundTransparency = Color3.fromRGB(15, 18, 24), 0.25
+label.TextColor3, label.Font, label.TextSize = Color3.new(1, 1, 1), Enum.Font.GothamMedium, 13
+label.Parent = gui
+Instance.new("UICorner").Parent = label
+gui.Parent = parent
+return gui, label
+end
+local ok, gui, label = pcall(make, host)
+if not ok then ok, gui, label = pcall(make, game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")) end
+if not ok then return end
+while env.SaimaiGen == mine and gui.Parent do
+local left = exp > 0 and math.floor(exp - os.time()) or nil
+if not left then
+label.Text = "คีย์: ไม่ทราบเวลาหมดอายุ"
+elseif left <= 0 then
+label.Text, label.TextColor3 = "คีย์หมดอายุแล้ว", Color3.fromRGB(255, 110, 110)
+else
+local d = math.floor(left / 86400)
+label.Text = ("คีย์เหลือ %s%02d:%02d:%02d"):format(d > 0 and (d .. " วัน ") or "",
+math.floor(left % 86400 / 3600), math.floor(left % 3600 / 60), left % 60)
+label.TextColor3 = left < 3600 and Color3.fromRGB(255, 200, 90) or Color3.new(1, 1, 1)
+end
+task.wait(1)
+end
+gui:Destroy()
+end)
 ]==]
 pcall(function() writefile("Saimai_Main.lua", SRC) end)
 local fn, err = loadstring(SRC)
@@ -7339,6 +7386,59 @@ local function envClean()
     return true
 end
 
+-- ===== เวลาหมดอายุคีย์ (หาจากผลตรวจคีย์ แล้วส่งให้สคริปต์แสดงนับถอยหลัง) =====
+local EXPIRY_NAMES = { expires_on = true, expiresat = true, expires_at = true, expireson = true, expiry = true,
+    expiration = true, expirationdate = true, expiredat = true, expire = true, expires = true }
+local function toUnix(v)
+    if type(v) == "number" then
+        if v > 1e12 then v = v / 1000 end
+        return v > 1e9 and math.floor(v) or nil
+    end
+    if type(v) ~= "string" then return nil end
+    if tonumber(v) then return toUnix(tonumber(v)) end
+    local y, m, d, h, mi, sec, rest = v:match("^(%d+)%-(%d+)%-(%d+)[T ](%d+):(%d+):(%d+)(.*)$")
+    if not y then return nil end
+    local ok, t = pcall(function()
+        return DateTime.fromUniversalTime(tonumber(y), tonumber(m), tonumber(d), tonumber(h), tonumber(mi), tonumber(sec)).UnixTimestamp
+    end)
+    if not ok then return nil end
+    local sign, oh, om = rest:match("([+-])(%d%d):?(%d%d)$") -- ไม่มีโซนเวลา ถือว่าเป็น UTC
+    if sign then t = t - (sign == "+" and 1 or -1) * (tonumber(oh) * 3600 + tonumber(om) * 60) end
+    return t
+end
+local function findExpiry(t, depth)
+    if type(t) ~= "table" or depth > 3 then return nil end
+    for k, v in pairs(t) do
+        if EXPIRY_NAMES[tostring(k):lower()] then
+            local u = toUnix(v)
+            if u then return u end
+        end
+    end
+    for _, v in pairs(t) do
+        local u = findExpiry(v, depth + 1)
+        if u then return u end
+    end
+    return nil
+end
+-- จดชื่อช่องที่ PandaAuth ส่งมา (ไม่จดค่าคีย์) ไว้ดูเมื่อหาเวลาหมดอายุไม่เจอ
+local function fieldNames(t, prefix, out, depth)
+    for k, v in pairs(t) do
+        local name = prefix .. tostring(k)
+        out[#out + 1] = name .. " (" .. type(v) .. ")"
+        if type(v) == "table" and depth < 3 then fieldNames(v, name .. ".", out, depth + 1) end
+    end
+    return out
+end
+local function saveExpiry(result, session_)
+    local exp = findExpiry(result, 0) or findExpiry(session_, 0)
+    local shared = (getgenv and getgenv()) or _G
+    shared.JustHubExpiry = exp or 0
+    pcall(function() writefile("Saimai_KeyExpiry.txt", exp and tostring(exp) or "unknown") end)
+    if not exp and type(result) == "table" then
+        pcall(function() writefile("JustHub_KeyInfo.txt", table.concat(fieldNames(result, "", {}, 0), "\n")) end)
+    end
+end
+
 local function keyValid(key)
     if not REQUIRE_KEY then return true end
     if not key or key == "" then return false end
@@ -7352,6 +7452,7 @@ local function keyValid(key)
     end)
     if ok and result and result.success then
         _G.JustHubVerified = key
+        saveExpiry(result, session)
         return true
     end
     return false
