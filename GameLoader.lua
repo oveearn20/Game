@@ -17,7 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 29/12-18 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-19 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1310,7 +1310,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-18" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-19" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -4657,7 +4657,7 @@ for i = #poundTimes, 1, -1 do
 if os.clock() - poundTimes[i] > 3600 then table.remove(poundTimes, i) end
 end
 UI.poor = UI.bank ~= nil and UI.bank < POUND_FEE
-return #poundTimes < 6 and not UI.poor
+return #poundTimes < 30 and not UI.poor
 end
 
 
@@ -4681,9 +4681,8 @@ lost = car == UI.ghost or flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.P
 beside = not lost and flat(at, hrp.Position) < 60
 end
 
-local tired = STATS.noCar ~= nil and os.clock() < STATS.noCar
-local noPound = tired or poundFails >= 2 or not canPound()
-if (noPound and spawnFails >= (tired and 1 or 2)) or os.clock() - began > 480 then
+local noPound = poundFails >= 5 or not canPound()
+if (noPound and spawnFails >= 2) or os.clock() - began > 480 then
 STATS.noCar, STATS.wasPoor = os.clock() + 600, UI.poor
 setStatus("หารถไม่ได้ทุกทาง เดินไปแทน")
 return false
@@ -4782,7 +4781,7 @@ local hrp = rootPart()
 if not hrp then return false end
 local _, pad = UI.nearestPad("spawn")
 
-local onFoot = not seated() and not myCar() and pad ~= nil and flat(hrp.Position, pad) > flat(hrp.Position, foot)
+local onFoot = not seated() and not myCar() and pad ~= nil and flat(hrp.Position, foot) < 120 and flat(hrp.Position, pad) > flat(hrp.Position, foot)
 if not onFoot and getInCar(alive) then
 for try = 1, 2 do
 if drive(i, alive) then
@@ -5040,7 +5039,7 @@ if #items == 0 then closeShop(alive) return true end
 
 local money = UI.bank or math.huge
 
-if STATS.noCar and not myCar() and not STATS.noRod() and money >= 1400 then money -= 1000 end
+if not myCar() and not STATS.noRod() and money >= 1400 then money -= 1000 end
 local cost = 0
 for _, it in ipairs(items) do cost += it.qty * PRICE[it.id] end
 if cost > money then
