@@ -44,6 +44,7 @@ return c
 end
 G.__FCS_STOP = function()
 alive = false
+G.__FCS_ACTIVE_UNTIL = 0
 for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 end
 if G.FishCheckAuto == nil then G.FishCheckAuto = true end
@@ -348,6 +349,7 @@ local function closeRound(success)
 local c = cur
 if not c then return end
 cur = nil
+G.__FCS_ACTIVE_UNTIL = 0
 if not success then summary(c, "ไม่จบ"); stats.skip = stats.skip + 1; refresh("รอบนี้ไม่จบ ข้าม") return end
 if c.autoPressed and not c.autoErr then
 if c.wrongSeen then
@@ -525,7 +527,7 @@ end
 
 local function runAuto(c, ch, rows, pred, m)
 if G.FishCheckAuto == false then return end
-task.wait(0.6 + math.random() * 0.6)
+task.wait(1.2 + math.random() * 1.6)
 local gui
 for _ = 1, 40 do
 gui = getFishGui()
@@ -564,7 +566,7 @@ c.guiDump = describeGui(gui)
 refresh("AUTO ติดขัด: " .. why .. " ตอบต่อเองได้")
 return
 end
-task.wait(0.15 + math.random() * 0.2)
+task.wait(0.5 + math.random() * 0.9)
 end
 end
 
@@ -678,16 +680,23 @@ if cur then closeRound(false) end
 seq = seq + 1
 local c = {id = seq, t = os.clock(), rows = rowsOf(ch), typed = {}, pressLog = {}}
 cur = c
+G.__FCS_ACTIVE_UNTIL = os.clock() + 100
 refresh("เจอเช็คแล้ว กำลังอ่านเลข...")
 task.spawn(function()
 local gui
-for _ = 1, 30 do
-local r = PG:FindFirstChild("RPSet2Gui")
-gui = r and r:FindFirstChild("FishCheck")
+for _ = 1, 80 do
+gui = getFishGui()
 if gui then break end
 task.wait(0.1)
 end
-local tl = gui and gui:FindFirstChild("TextLabel")
+if not gui then return end
+C(gui.AncestryChanged, function()
+if cur == c and not gui:IsDescendantOf(game) then
+c.human = c.pending
+closeRound(true)
+end
+end)
+local tl = gui:FindFirstChild("TextLabel")
 if not tl then return end
 task.spawn(function()
 task.wait(0.7)
@@ -775,18 +784,9 @@ end)
 end
 end
 
+
 C(LP:GetAttributeChangedSignal("SaimaiFishCheckOpen"), function()
-local v = LP:GetAttribute("SaimaiFishCheckOpen")
-if v == true then
-task.spawn(onOpened)
-elseif v ~= true and cur then
-task.wait(0.3)
-local c = cur
-if c then
-c.human = c.pending
-closeRound(true)
-end
-end
+if LP:GetAttribute("SaimaiFishCheckOpen") == true then task.spawn(onOpened) end
 end)
 
 local function watchGui(r)
@@ -810,9 +810,11 @@ while alive do
 G.__FCS_BEAT = os.clock()
 local okp, inGame = pcall(function() return push:IsDescendantOf(game) and Request:IsDescendantOf(game) end)
 if okp and not inGame then G.__FCS_DEAD = true alive = false break end
-if cur and os.clock() - cur.t > 120 and LP:GetAttribute("SaimaiFishCheckOpen") ~= true and not getFishGui() then
+if cur and os.clock() - cur.t > 20 and not getFishGui() then
 cur = nil
+G.__FCS_ACTIVE_UNTIL = 0
 end
+if cur and os.clock() - cur.t > 90 then cur = nil G.__FCS_ACTIVE_UNTIL = 0 end
 task.wait(10)
 end
 end)
@@ -2199,7 +2201,7 @@ STATS.loadAt = now
 task.spawn(function() pcall(function() lp:RequestStreamAroundAsync(pos, 5) end) end)
 end
 
-function STATS.quiz() return lp:GetAttribute("SaimaiFishCheckOpen") == true end
+function STATS.quiz() return lp:GetAttribute("SaimaiFishCheckOpen") == true or os.clock() < (genv.__FCS_ACTIVE_UNTIL or 0) end
 do
 local function keypadOpen()
 local pg = lp:FindFirstChild("PlayerGui")
@@ -6299,7 +6301,16 @@ if STATS.quiz() and Farm.on then
 View.step(true)
 View.log("เจอเช็คเลขในภาพ หยุดฟาร์มให้ตัวตอบเลขทำงาน", "bad")
 local nextAt, times, from = os.clock() + 30, 0, os.clock()
-while View.gui.Parent and STATS.quiz() do
+local clearSince
+local function keypadUp()
+local pg = lp:FindFirstChild("PlayerGui")
+local g = pg and pg:FindFirstChild("RPSet2Gui")
+local fc = g and g:FindFirstChild("FishCheck")
+return fc ~= nil and (not fc:IsA("GuiObject") or fc.Visible ~= false)
+end
+while View.gui.Parent do
+if STATS.quiz() or keypadUp() then clearSince = nil else clearSince = clearSince or os.clock() end
+if clearSince and os.clock() - clearSince >= 4 then break end
 if times < 5 and os.clock() >= nextAt then
 times, nextAt = times + 1, os.clock() + 180
 pcall(STATS.power)
