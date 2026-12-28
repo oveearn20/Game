@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 28/12-4 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 28/12-5 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -33,14 +33,28 @@ local PG = LP:WaitForChild("PlayerGui")
 local G = (getgenv and getgenv()) or _G
 if G.__FCS_STOP then pcall(G.__FCS_STOP) end
 local conns, alive = {}, true
+local errLog = {}
+local function noteErr(err)
+G.__FCS_ERR = tostring(err)
+errLog[#errLog + 1] = string.format("%.1f %s", os.clock(), tostring(err):sub(1, 160))
+if #errLog > 6 then table.remove(errLog, 1) end
+end
 
 local function C(sig, f)
 local c = sig:Connect(function(...)
 local ok, err = pcall(f, ...)
-if not ok then G.__FCS_ERR = tostring(err) end
+if not ok then noteErr(err) end
 end)
 conns[#conns + 1] = c
 return c
+end
+
+local function spawnSafe(f, ...)
+local args = table.pack(...)
+return task.spawn(function()
+local ok, err = pcall(f, table.unpack(args, 1, args.n))
+if not ok then noteErr(err) end
+end)
 end
 G.__FCS_STOP = function()
 alive = false
@@ -57,7 +71,9 @@ local LAST_TRY_AUTO = true
 local UNSURE_TRY = true
 local MARGIN_MIN = 8
 local MISMATCH_MAX = 26
+local EMERGENCY = 2.5
 local FILE = "FishCheckLog.txt"
+
 
 
 
@@ -94,26 +110,30 @@ for d = 0, 9 do
 for ai = -32, 32 do
 local a = ai * SLANT_MAX / 32
 for phase = 0, 3 do
-local rows, count, minX, maxX = {}, 0, 99, -99
+local rows, rc, count, minX, maxX = {}, {}, 0, 99, -99
 for r = 0, 13 do
 local sh = math.floor(a * (r - 6.5) + phase / 4)
 local line = FONT[d][math.floor(r / 2) + 1]
-local mask = 0
+local mask, rcount = 0, 0
 for c = 0, 9 do
 if line:sub(math.floor(c / 2) + 1, math.floor(c / 2) + 1) == "1" then
 
 local x = c - sh
 mask = bor(mask, lshift(1, x + PAD))
 count = count + 1
+rcount = rcount + 1
 if x < minX then minX = x end
 if x > maxX then maxX = x end
 end
 end
 rows[r + 1] = mask
+rc[r + 1] = rcount
 end
 local key = d .. ":" .. table.concat(rows, ",")
 if not seen[key] then
-local t = {d = d, a = a, rows = rows, n = count, mid = (minX + maxX + 1) / 2}
+local suf = {[15] = 0}
+for r = 14, 1, -1 do suf[r] = suf[r + 1] + rc[r] end
+local t = {d = d, a = a, rows = rows, n = count, mid = (minX + maxX + 1) / 2, suf = suf}
 seen[key] = t
 TEMPL[#TEMPL + 1] = t
 end
@@ -189,55 +209,99 @@ return o, H, W, lines
 end
 
 
-local function solveRows(rows, yieldFn)
-if #rows < 14 or #rows[1] < 36 then return nil end
-local img, H, W = cleanImage(rows)
-local slotW = W / 3
-local digits, margins, fits = {}, {}, {}
-for s = 0, 2 do
-local lo = math.floor(s * slotW)
 
+
+local FAST_MARGIN, FAST_FIT = 10, 20
+local function solveSlot(img, H, W, s, yieldFn, fast)
+local slotW = W / 3
+local lo = math.floor(s * slotW)
 local left, width = lo - 6, math.floor(slotW) + 12
+local sw = math.floor(slotW)
 local mask, ink = {}, 0
+local colc, rowc = {}, {}
+for i = 0, sw - 1 do colc[i] = 0 end
 for y = 1, H do
-local m = 0
+local m, rcn = 0, 0
 for i = 0, width - 1 do
 local x = left + i + 1
-if x >= 1 and x <= W and img[y][x] == 1 then m = bor(m, lshift(1, i)) end
+if x >= 1 and x <= W and img[y][x] == 1 then
+m = bor(m, lshift(1, i))
+if i >= 6 and i <= sw + 5 then colc[i - 6] = colc[i - 6] + 1; rcn = rcn + 1 end
+end
 end
 mask[y] = m
-for i = 6, math.floor(slotW) + 5 do ink = ink + band(rshift(m, i), 1) end
+rowc[y] = rcn
+ink = ink + rcn
+end
+
+local xs, ys = nil, nil
+if fast then
+local cxl, cxr
+for i = 0, sw - 1 do
+if colc[i] >= 2 then cxl = cxl or i; cxr = i end
+end
+local ymin, ymax
+for y = 1, H do
+if rowc[y] >= 2 then ymin = ymin or y; ymax = y end
+end
+if cxl and cxr and ymin and cxr - cxl >= 5 and ymax - ymin >= 11 and ymax - ymin <= 15 then
+xs = (cxl + cxr + 1) / 2
+ys = {}
+local seen = {}
+for _, y0 in ipairs({ymin - 2, ymin - 1, ymin, ymax - 14, ymax - 13, ymax - 12}) do
+
+if y0 >= 0 and y0 <= H - 14 and not seen[y0] then seen[y0] = true; ys[#ys + 1] = y0 end
+end
+if #ys == 0 then xs, ys = nil, nil end
+end
 end
 local best, at = {}, {}
 for d = 0, 9 do best[d] = -1000 end
-local function try(t, x, y0)
-local tr, d = t.rows, t.d
+local function scan(t, xa, xb, y0a, y0b, yl)
+local tr, suf, n, d = t.rows, t.suf, t.n, t.d
+local bd = best[d]
+for x = xa, xb do
 local shift = x + 6 - PAD
+local left_ = shift >= 0
+local nshift = -shift
+local function yloop(y0)
 local ov = 0
 for r = 1, 14 do
-local tm = shift >= 0 and lshift(tr[r], shift) or rshift(tr[r], -shift)
+local tm = left_ and lshift(tr[r], shift) or rshift(tr[r], nshift)
 ov = ov + pop(band(mask[y0 + r], tm))
+if 2 * (ov + suf[r + 1]) - n <= bd then return end
 end
-local score = 2 * ov - t.n
-if score > best[d] then best[d] = score; at[d] = {x = x, y = y0, a = t.a} end
+local score = 2 * ov - n
+if score > bd then bd = score; best[d] = score; at[d] = {x = x, y = y0, a = t.a} end
 end
-
+if yl then
+for k = 1, #yl do yloop(yl[k]) end
+else
+for y0 = y0a, y0b do yloop(y0) end
+end
+end
+end
 local function range(t) return math.ceil(3 - t.mid), math.floor(slotW - 3 - t.mid) end
 
 local count = 0
 for _, t in ipairs(TEMPL) do
 if t.coarse then
 local x0, x1 = range(t)
-for x = x0, x1 do
-for y0 = 0, H - 14 do try(t, x, y0) end
+if xs then
+local c0 = math.floor(xs - t.mid + 0.5)
+x0, x1 = math.max(x0, c0 - 3), math.min(x1, c0 + 3)
 end
+if x0 <= x1 then scan(t, x0, x1, 0, H - 14, ys) end
 count = count + 1
-if yieldFn and count % 30 == 0 then yieldFn() end
+if yieldFn and count % 25 == 0 then yieldFn() end
 end
 end
-
 local order = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+for d = 0, 9 do
+if not at[d] then return nil end
+end
 table.sort(order, function(p, q) return best[p] > best[q] end)
+
 for k = 1, 5 do
 local d = order[k]
 local c = at[d]
@@ -245,23 +309,34 @@ local cx, cy, ca = c.x, c.y, c.a
 for _, t in ipairs(TEMPL) do
 if t.d == d and math.abs(t.a - ca) <= 0.11 then
 local x0, x1 = range(t)
-for x = math.max(x0, cx - 3), math.min(x1, cx + 3) do
-for y0 = math.max(0, cy - 1), math.min(H - 14, cy + 1) do try(t, x, y0) end
-end
+scan(t, math.max(x0, cx - 3), math.min(x1, cx + 3), math.max(0, cy - 1), math.min(H - 14, cy + 1), nil)
 end
 end
 if yieldFn then yieldFn() end
 end
-local d1, v1, v2 = 0, -1000, -1000
+local d1, v1, d2, v2 = 0, -1000, 0, -1000
 for d = 0, 9 do
-if best[d] > v1 then v2 = v1; v1 = best[d]; d1 = d
-elseif best[d] > v2 then v2 = best[d] end
+if best[d] > v1 then v2 = v1; d2 = d1; v1 = best[d]; d1 = d
+elseif best[d] > v2 then v2 = best[d]; d2 = d end
 end
-digits[s + 1] = tostring(d1)
-margins[s + 1] = v1 - v2
-fits[s + 1] = ink - v1
+return tostring(d1), v1 - v2, ink - v1, tostring(d2)
 end
-return table.concat(digits), margins, fits
+
+local function solveRows(rows, yieldFn, hurry)
+if #rows < 14 or #rows[1] < 36 then return nil end
+
+local fm, ff = FAST_MARGIN, FAST_FIT
+if hurry then fm, ff = 8, 26 end
+local img, H, W = cleanImage(rows)
+local digits, margins, fits, alts = {}, {}, {}, {}
+for s = 0, 2 do
+local d, mg, ft, al = solveSlot(img, H, W, s, yieldFn, true)
+if not d or mg < fm or ft > ff then
+d, mg, ft, al = solveSlot(img, H, W, s, yieldFn, false)
+end
+digits[s + 1], margins[s + 1], fits[s + 1], alts[s + 1] = d, mg, ft, al
+end
+return table.concat(digits), margins, fits, alts
 end
 
 
@@ -295,7 +370,10 @@ if r then return r end
 end
 end
 
-local function refresh(msg) if msg then note = msg end end
+local function refresh(msg)
+if msg then note = msg end
+if G.__FCS_TRACE then print(string.format("[%.2f] %s", os.clock(), tostring(msg))) end
+end
 G.FishCheckCopy = function()
 if setclipboard and #log > 0 then setclipboard(table.concat(log, "\n")) return true end
 return false
@@ -308,12 +386,30 @@ if writefile then pcall(writefile, FILE, table.concat(log, "\n")) end
 end
 
 
+
+local dt = 1 / 30
+local function measureDt(n)
+n = n or 4
+local t0 = os.clock()
+for _ = 1, n do task.wait() end
+local d = (os.clock() - t0) / n
+if d > 0.002 and d < 3 then dt = dt * 0.4 + d * 0.6 end
+end
+local function poll() return math.max(0.05, dt) end
+
+local ENV = "?"
+pcall(function()
+local ex = identifyexecutor and tostring((identifyexecutor())) or "?"
+ENV = string.format("ตัวรัน=%s getconnections=%s firesignal=%s", ex, tostring(getconnections ~= nil), tostring(firesignal ~= nil))
+end)
+
+
 local cur = nil
 local seq = 0
 local goodMethod = nil
 local goodIdx = 1
-local retInfo = nil
 local badCombo = {}
+local modProbed = false
 
 local function rowsOf(ch)
 local rows = {}
@@ -330,21 +426,29 @@ for i = 1, 3 do if m[i] < MARGIN_MIN or f[i] > MISMATCH_MAX then return false en
 return true
 end
 
-local ENV = "?"
-pcall(function()
-local ex = identifyexecutor and tostring((identifyexecutor())) or "?"
-ENV = string.format("ตัวรัน=%s getconnections=%s firesignal=%s", ex, tostring(getconnections ~= nil), tostring(firesignal ~= nil))
-end)
+
+local function timeLeft(c) return (c.dl or (os.clock() + 15)) - os.clock() end
+
+
+local function pace(c, base)
+if c.depth then base = base * 0.4 end
+local need = 3 * (0.8 + 5 * dt) + 1.5
+local slack = timeLeft(c) - need
+if slack <= 1 then return 0 end
+return math.min(base, slack * 0.25)
+end
 
 local function summary(c, result)
 local t = {string.format("=== รอบ %d pred=%s margins=%d/%d/%d human=%s auto=%s ผล=%s",
 c.id, c.pred or "-", c.m and c.m[1] or -1, c.m and c.m[2] or -1, c.m and c.m[3] or -1,
 tostring(c.human or "-"), tostring(c.autoPressed and goodMethod or 0), result)}
 if c.autoRes then t[#t + 1] = "  verify -> " .. c.autoRes end
-t[#t + 1] = string.format("  เครื่อง: %s lag=x%.1f อ่านภาพใช้ %.1f วิ", ENV, c.lag or 0, c.solveT or 0)
+t[#t + 1] = string.format("  เครื่อง: %s เฟรม=%.0ffps อ่านภาพใช้ %.1f วิ เวลาที่เหลือตอนจบ %.1f วิ ที่มา=%s%s",
+ENV, 1 / math.max(dt, 0.001), c.solveT or 0, timeLeft(c), c.src or "?", c.depth and (" ลองใหม่ครั้งที่ " .. c.depth) or "")
 if c.guiInfo then t[#t + 1] = "  จอ: " .. c.guiInfo end
 if c.verifyRet then t[#t + 1] = "  เกมตอบกลับ: " .. c.verifyRet end
 if c.autoErr then t[#t + 1] = "  AUTO ติดขัด: " .. c.autoErr end
+if #errLog > 0 then t[#t + 1] = "  ข้อผิดพลาดในระบบ: " .. table.concat(errLog, " | ") end
 for _, l in ipairs(c.pressLog or {}) do t[#t + 1] = l end
 t[#t + 1] = "  ช่องกรอกขึ้นทั้งหมด: " .. table.concat(c.typed or {}, ",")
 if c.guiDump then t[#t + 1] = c.guiDump end
@@ -352,11 +456,15 @@ for r = 1, 22 do t[#t + 1] = string.format("R%02d %s", r, c.rows[r]) end
 pushLog(table.concat(t, "\n"))
 end
 
+local lastClose = -100
 local function closeRound(success)
 local c = cur
 if not c then return end
 cur = nil
+lastClose = os.clock()
+c.closed = true
 G.__FCS_ACTIVE_UNTIL = 0
+for _, cn in ipairs(c.conns) do pcall(function() cn:Disconnect() end) end
 if not success then summary(c, "ไม่จบ"); stats.skip = stats.skip + 1; refresh("รอบนี้ไม่จบ ข้าม") return end
 if c.autoPressed and not c.autoErr then
 if c.wrongSeen then
@@ -405,87 +513,105 @@ local METHODS = {"actA", "actC", "actD", "actU", "sigA", "sigC"}
 local SIGNAME = {actA = "Activated", actC = "MouseButton1Click", actD = "MouseButton1Down", actU = "MouseButton1Up",
 sigA = "Activated", sigC = "MouseButton1Click"}
 
+local function validGui(g)
+if not g then return false end
+local ok, r = pcall(function() return g.Parent ~= nil and g:IsDescendantOf(game) end)
+return ok and r
+end
 
-local function getFishGui()
+
+
+local guiCache, lastScan = nil, -10
+local function getFishGui(allowScan)
 local r = PG:FindFirstChild("RPSet2Gui")
 local g = r and r:FindFirstChild("FishCheck")
-if g then return g end
+if g then guiCache = g return g end
+if guiCache then
+if validGui(guiCache) then return guiCache end
+guiCache = nil
+end
+if not allowScan or os.clock() - lastScan < 0.7 then return nil end
+lastScan = os.clock()
 for _, o in ipairs(PG:GetDescendants()) do
-if o.Name == "Key_11" and o:IsA("TextButton") and o.Parent and o.Parent.Parent and o.Parent.Parent ~= PG then
-return o.Parent.Parent
+if o.Name == "Key_11" and o.ClassName == "TextButton" and o.Parent and o.Parent.Parent and o.Parent.Parent ~= PG then
+guiCache = o.Parent.Parent
+return guiCache
 end
 end
 return nil
 end
 
+local function isUnderKey(o, gui)
+local p = o
+while p and p ~= gui do
+if p.Name:sub(1, 4) == "Key_" then return true end
+p = p.Parent
+end
+return false
+end
 
-local function findKey(gui, digit)
+
+local function findKey(c, gui, digit)
+c.keys = c.keys or {}
 local d = tostring(digit)
+local kc = c.keys[d]
+if kc and kc.Parent then return kc end
 local want = KEYBTN[tonumber(digit)]
 local byText
 for _, o in ipairs(gui:GetDescendants()) do
-if o:IsA("TextButton") or o:IsA("ImageButton") then
-local txt = o:IsA("TextButton") and o.Text or nil
-if o.Name == want and (txt == nil or txt == d) then return o end
+local cn = o.ClassName
+if cn == "TextButton" or cn == "ImageButton" then
+local txt = (cn == "TextButton") and o.Text or nil
+if o.Name == want and (txt == nil or txt == d) then c.keys[d] = o return o end
 if txt == d and not byText then byText = o end
 end
 end
+if byText then c.keys[d] = byText end
 return byText
 end
 
 local function describeGui(gui)
 local t = {"  โครงสร้างหน้าต่างเช็ค:"}
-for i, o in ipairs(gui:GetDescendants()) do
-if i > 70 then t[#t + 1] = "  ..." break end
+local n, fr = 0, 0
+for _, o in ipairs(gui:GetDescendants()) do
+local cn = o.ClassName
+if cn == "Frame" then fr = fr + 1 end
+if cn ~= "Frame" or fr <= 12 then
+n = n + 1
+if n > 70 then t[#t + 1] = "  ..." break end
 local txt = ""
-if o:IsA("TextButton") or o:IsA("TextLabel") then txt = ' text="' .. tostring(o.Text) .. '"' end
-t[#t + 1] = "  " .. o.ClassName .. " " .. o:GetFullName():gsub("^.*FishCheck", "FishCheck") .. txt
+if cn == "TextButton" or cn == "TextLabel" then txt = ' text="' .. tostring(o.Text) .. '"' end
+t[#t + 1] = "  " .. cn .. " " .. o:GetFullName():gsub("^.*FishCheck", "FishCheck") .. txt
 end
+end
+if fr > 12 then t[#t + 1] = "  (Frame ทั้งหมด " .. fr .. " ชิ้น)" end
 return table.concat(t, "\n")
 end
 
 
-local function connsOf(method, btn)
-if method:sub(1, 3) ~= "act" or not getconnections then return nil end
-local ok, conns = pcall(function() return getconnections(btn[SIGNAME[method]]) end)
-if not ok or not conns then return nil end
-return conns
+local function slotObjs(c, gui, force)
+local list = c.slotList
+if list and not force and os.clock() - c.slotAt < 0.6 then
+local okAll = true
+for i = 1, #list do if not list[i].Parent then okAll = false break end end
+if okAll then return list end
 end
-
-local function pressWith(method, btn, idx)
-if not btn then return false end
-if method:sub(1, 3) == "act" then
-local conns = connsOf(method, btn)
-if not conns or not conns[idx] then return false end
-return (pcall(function() conns[idx]:Fire() end))
-end
-if idx ~= 1 or not firesignal then return false end
-return (pcall(function() firesignal(btn[SIGNAME[method]]) end))
-end
-
-
-local lag = 1
-local function measureLag()
-local ok, v = pcall(function()
-local hb = game:GetService("RunService").Heartbeat
-local t0 = os.clock()
-for _ = 1, 6 do hb:Wait() end
-return math.clamp(((os.clock() - t0) / 6) / 0.0167, 1, 6)
-end)
-return ok and v or 1
-end
-
-local function slotDigits(gui)
-local t = {}
+list = {}
 for _, o in ipairs(gui:GetDescendants()) do
-if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.Text:match("^%d$") then
-local p, isKey = o, false
-while p and p ~= gui do
-if p.Name:sub(1, 4) == "Key_" then isKey = true break end
-p = p.Parent
+local cn = o.ClassName
+if (cn == "TextLabel" or cn == "TextButton") and not isUnderKey(o, gui) then list[#list + 1] = o end
 end
-if not isKey then t[#t + 1] = {x = o.AbsolutePosition.X, d = o.Text} end
+c.slotList, c.slotAt = list, os.clock()
+return list
 end
+
+local function slotDigits(c, gui)
+local list = slotObjs(c, gui, false)
+local t = {}
+for i = 1, #list do
+local o = list[i]
+local tx = o.Text
+if #tx == 1 and tx:match("^%d$") then t[#t + 1] = {x = o.AbsolutePosition.X, d = tx} end
 end
 table.sort(t, function(a, b) return a.x < b.x end)
 local r = {}
@@ -493,38 +619,95 @@ for i, v in ipairs(t) do r[i] = v.d end
 return r
 end
 
+local function labelText(c)
+local l = c.label
+if l and l.Parent then return l.Text end
+return ""
+end
 
-local function pressDigit(c, gui, digit)
-local btn = findKey(gui, digit)
+
+
+local function connsOf(method, btn)
+if method:sub(1, 3) ~= "act" or not getconnections then return nil end
+local ok, cs = pcall(function() return getconnections(btn[SIGNAME[method]]) end)
+if not ok or not cs then return nil end
+return cs
+end
+
+local function pressWith(method, btn, idx)
+if not btn then return false end
+if method:sub(1, 3) == "act" then
+local cs = connsOf(method, btn)
+if not cs or not cs[idx] then return false end
+return (pcall(function() cs[idx]:Fire() end))
+end
+if idx ~= 1 or not firesignal then return false end
+return (pcall(function() firesignal(btn[SIGNAME[method]]) end))
+end
+
+local SUBMIT_WORDS = {"กำลังตรวจ", "ตอบผิดได้อีก"}
+local function isSubmitText(t)
+for _, w in ipairs(SUBMIT_WORDS) do if t:find(w, 1, true) then return true end end
+return false
+end
+
+local function stillHere(c, gui) return alive and cur == c and validGui(gui) end
+
+
+
+local function pressDigit(c, gui, digit, idx)
+local btn = findKey(c, gui, digit)
 if not btn then return false, "ไม่เจอปุ่ม " .. digit end
+local last = (idx == 3)
 local tried = {}
-local function try(mth, idx)
-local key = mth .. "#" .. idx
+local function try(mth, id)
+local key = mth .. "#" .. id
 if tried[key] or badCombo[key] then return nil end
 tried[key] = true
-local n0, s0 = #c.typed, #slotDigits(gui)
-if not pressWith(mth, btn, idx) then return nil end
-local function moved() return #slotDigits(gui) > s0 or #c.typed > n0 end
-for _ = 1, math.floor(16 * lag) do
-task.wait(0.05)
-if moved() then break end
+local n0 = #c.typed
+local s0 = #slotDigits(c, gui)
+local lab0 = labelText(c)
+if not pressWith(mth, btn, id) then return nil end
+
+local t0, moved = os.clock(), false
+
+local base = goodMethod and math.max(3.5, 12 * dt) or math.max(2.2, 12 * dt)
+local limit = math.min(base, math.max(1.0, timeLeft(c) - EMERGENCY))
+while os.clock() - t0 < limit do
+task.wait(poll())
+if not alive or cur ~= c then return false, "รอบถูกยกเลิก" end
+if not validGui(gui) then
+if last then moved = true break end
+return false, "หน้าต่างหาย"
 end
-if not moved() then return nil end
-task.wait(0.4 * lag)
-local sl = slotDigits(gui)
-c.pressLog[#c.pressLog + 1] = string.format("  กด %s ด้วย %s ตัวที่ %d -> ช่องคำตอบ: %s | ป้าย: %s",
-digit, mth, idx, table.concat(sl, ","), table.concat(c.typed, ","))
+if #slotDigits(c, gui) ~= s0 or #c.typed ~= n0 or labelText(c) ~= lab0 then moved = true break end
+end
+if not moved then return nil end
+if validGui(gui) then task.wait(math.max(0.3, 2.5 * dt)) end
+local sl = validGui(gui) and slotDigits(c, gui) or {}
+local lab = validGui(gui) and labelText(c) or ""
+c.pressLog[#c.pressLog + 1] = string.format("  กด %s ด้วย %s ตัวที่ %d -> ช่องคำตอบ: %s | ป้าย: %s | ข้อความ: %s",
+digit, mth, id, table.concat(sl, ","), table.concat(c.typed, ","), lab)
+if last then
+
+if #sl == s0 + 1 or #sl < s0 or isSubmitText(lab) or not validGui(gui) or #c.typed ~= n0 then
+goodMethod, goodIdx = mth, id
+return true
+end
+return false, "ตัวสุดท้ายกดแล้วไม่เห็นการส่ง"
+end
 local added = #sl - s0
 if #sl == s0 then added = #c.typed - n0 end
 if added ~= 1 then
-badCombo[key] = true
-return false, "เลขเบิ้ล (" .. key .. " ขึ้น " .. added .. " ตัว)"
+if added > 1 then badCombo[key] = true end
+return false, (added > 1) and ("เลขเบิ้ล (" .. key .. " ขึ้น " .. added .. " ตัว)") or ("ช่องคำตอบผิดปกติ (ขึ้น " .. added .. ")")
 end
 local shown = (#sl > s0) and sl[#sl] or c.typed[#c.typed]
 if shown ~= tostring(digit) then return false, "กดแล้วขึ้นเลข " .. tostring(shown) .. " ไม่ตรง" end
-goodMethod, goodIdx = mth, idx
+goodMethod, goodIdx = mth, id
 return true
 end
+for pass = 1, 2 do
 if goodMethod then
 local r, why = try(goodMethod, goodIdx)
 if r ~= nil then return r, why end
@@ -532,60 +715,110 @@ end
 for _, mth in ipairs(METHODS) do
 local n = 1
 if mth:sub(1, 3) == "act" then
-local conns = connsOf(mth, btn)
-n = conns and #conns or 0
+local cs = connsOf(mth, btn)
+n = cs and #cs or 0
 end
-for idx = 1, n do
-local r, why = try(mth, idx)
+for id = 1, n do
+if timeLeft(c) < EMERGENCY and c.token then return false, "เวลาใกล้หมด" end
+local r, why = try(mth, id)
 if r ~= nil then return r, why end
+end
+end
+
+if pass == 1 and timeLeft(c) > EMERGENCY + 3 then
+task.wait(math.max(0.6, 3 * dt))
+tried = {}
+if not stillHere(c, gui) then return false, "รอบถูกยกเลิก" end
+else
+break
 end
 end
 return false, "กดปุ่ม " .. digit .. " ไม่ติดทุกวิธี"
 end
 
-local function runAuto(c, ch, rows, pred, m)
+local startRound
+
+
+local function directVerify(c, pred, why)
+if not c.token or c.directDone or cur ~= c then return false end
+c.directDone = true
+c.autoPressed = true
+local okR, res = pcall(function() return Request:InvokeServer("fishVerify", c.token, pred) end)
+c.autoRes = okR and shortStr(res) or ("error " .. tostring(res))
+c.autoErr = (c.autoErr and (c.autoErr .. " -> ") or "") .. why .. " -> ส่ง fishVerify ตรง"
+refresh("ส่งคำตอบตรง: " .. why)
+
+if okR and cur == c then
+local nc = findCheck(res)
+if nc and nc.token ~= c.token then
+local nd = c.depth
+closeRound(true)
+if (nd or 0) < 4 then startRound(nc, {dl = c.dl, depth = (nd or 0) + 1}) end
+end
+end
+return true
+end
+
+local function runAuto(c, pred)
 if G.FishCheckAuto == false then return end
-lag = measureLag()
-c.lag = lag
-task.wait((1.2 + math.random() * 1.6) / math.max(1, lag * 0.7))
+
 local gui
-for _ = 1, 40 do
-gui = getFishGui()
+local t0 = os.clock()
+local waitMax = math.max(1.5, math.min(8, timeLeft(c) - EMERGENCY))
+while os.clock() - t0 < waitMax do
+if cur ~= c or not alive then return end
+gui = getFishGui(true)
 if gui and gui.Visible ~= false then break end
-task.wait(0.1)
+gui = nil
+task.wait(poll())
 end
 if cur ~= c then return end
 if not gui then
-if ch.token then
-c.autoPressed = true
-local ok, res = pcall(function() return Request:InvokeServer("fishVerify", ch.token, pred) end)
-c.autoRes = ok and shortStr(res) or ("error " .. tostring(res))
-refresh("ไม่เจอหน้าต่าง ใช้ fishVerify")
-end
+if c.token then directVerify(c, pred, "ไม่เจอหน้าต่าง") end
 return
 end
-task.wait(0.2)
-local tlab = gui:FindFirstChild("TextLabel")
-local left = tlab and tonumber(tostring(tlab.Text):match("ตอบผิดได้อีก%s*(%d+)"))
+c.gui = gui
+c.label = gui:FindFirstChild("TextLabel")
+
+local think = pace(c, 1.2 + math.random() * 1.6) - (os.clock() - (c.guiAt or os.clock()))
+if think > 0 then task.wait(think) end
+if cur ~= c or not validGui(gui) then return end
+local left = c.label and tonumber(tostring(c.label.Text):match("ตอบผิดได้อีก%s*(%d+)"))
 if left == 0 and not LAST_TRY_AUTO then
 refresh("โอกาสสุดท้าย AUTO ไม่กด อ่านได้ " .. pred .. " ตอบเองครับ")
 return
 end
-if not c.conf and not (UNSURE_TRY and left and left >= 1) then
+
+if not c.conf and not UNSURE_TRY then
 refresh("อ่านได้ " .. pred .. " แต่ไม่ชัวร์ ตอบเองครับ")
 return
 end
+
+local first = 1
+local pre = slotDigits(c, gui)
+if #pre > 0 then
+if #pre < 3 and table.concat(pre) == pred:sub(1, #pre) then
+first = #pre + 1
+else
+refresh("มีเลขค้างอยู่ในช่อง (" .. table.concat(pre) .. ") ไม่ตรงที่อ่านได้ ตอบเองครับ")
+c.autoErr = "มีเลขค้างอยู่ในช่อง " .. table.concat(pre)
+return
+end
+end
 c.autoPressed = true
-for i = 1, 3 do
-if cur ~= c or c.wrongSeen then return end
+for i = first, 3 do
+if not stillHere(c, gui) or c.wrongSeen then return end
+if c.token and timeLeft(c) < EMERGENCY and not c.submitted then
+directVerify(c, pred, "เวลาใกล้หมดก่อนกดครบ")
+return
+end
 refresh("AUTO กดเลข " .. pred:sub(i, i) .. " (" .. i .. "/3)")
-local ok, why = pressDigit(c, gui, pred:sub(i, i))
+local ok, why = pressDigit(c, gui, pred:sub(i, i), i)
 if not ok then
-if c.token and #slotDigits(gui) == 0 then
-local okR, res = pcall(function() return Request:InvokeServer("fishVerify", c.token, pred) end)
-c.autoRes = okR and shortStr(res) or ("error " .. tostring(res))
-c.autoErr = why .. " -> ใช้ fishVerify ตรง"
-refresh("กดปุ่มไม่ได้ ส่งคำตอบตรง")
+if cur ~= c or not alive then return end
+if c.submitted or c.wrongSeen then return end
+if c.token and (#slotDigits(c, gui) == 0 or timeLeft(c) < EMERGENCY + 2) then
+directVerify(c, pred, why)
 return
 end
 c.autoErr = why
@@ -593,22 +826,19 @@ c.guiDump = describeGui(gui)
 refresh("AUTO ติดขัด: " .. why .. " ตอบต่อเองได้")
 return
 end
-if os.clock() - c.t < 9 then task.wait(0.5 + math.random() * 0.9) end
+if i < 3 then
+local d = pace(c, 0.5 + math.random() * 0.9)
+if d > 0 then task.wait(d) end
 end
 end
-
+end
 
 
 local COLS, ROWS = 54, 22
-local function lit(o)
-local c = o.BackgroundColor3
-return o.BackgroundTransparency < 0.5 and (c.R + c.G + c.B) / 3 > 0.5
-end
-
 local function findPanel(gui)
 local best, bestA
 for _, o in ipairs(gui:GetDescendants()) do
-if o:IsA("GuiObject") and not o:IsA("TextButton") then
+if o:IsA("GuiObject") and o.ClassName ~= "TextButton" then
 local s = o.AbsoluteSize
 if s.X > 200 and s.Y > 80 and math.abs(s.X / s.Y - COLS / ROWS) < 0.15 then
 local a = s.X * s.Y
@@ -633,18 +863,64 @@ return string.format("กรอบภาพ %s %s ขนาด %dx%d ลูก=%
 math.floor(p.AbsoluteSize.X), math.floor(p.AbsoluteSize.Y), n, table.concat(t, ","))
 end
 
+local function frameValue(o)
+local c = o.BackgroundColor3
+return (1 - o.BackgroundTransparency) * (c.R + c.G + c.B) / 3
+end
+
+local function newGrid()
+local g = {}
+for r = 1, ROWS do g[r] = {} for c = 1, COLS do g[r][c] = 0 end end
+return g
+end
+
+
+
 
 local function readByFrames(p)
 local ox, oy = p.AbsolutePosition.X, p.AbsolutePosition.Y
-local cw, ch = p.AbsoluteSize.X / COLS, p.AbsoluteSize.Y / ROWS
-local g, cnt = {}, 0
-for r = 1, ROWS do g[r] = {} for c = 1, COLS do g[r][c] = 0 end end
+local cw, chh = p.AbsoluteSize.X / COLS, p.AbsoluteSize.Y / ROWS
+local items, n = {}, 0
 for _, o in ipairs(p:GetDescendants()) do
-if o:IsA("Frame") and o.Visible and lit(o) then
+if o.ClassName == "Frame" and o.Visible then n = n + 1 items[n] = o end
+end
+if n == 0 then return nil end
+local g = newGrid()
+if n >= 0.8 * COLS * ROWS then
+local vals, lo, hi = {}, 2, -1
+for i = 1, n do
+local v = frameValue(items[i])
+vals[i] = v
+if v < lo then lo = v end
+if v > hi then hi = v end
+end
+if hi - lo < 0.15 then return nil end
+local thr = (lo + hi) / 2
+local cells, on = {}, 0
+for i = 1, n do
+local o = items[i]
+local x = math.floor((o.AbsolutePosition.X - ox) / cw + 0.5)
+local y = math.floor((o.AbsolutePosition.Y - oy) / chh + 0.5)
+if x >= 0 and x < COLS and y >= 0 and y < ROWS then
+local lit = vals[i] > thr
+cells[#cells + 1] = {y + 1, x + 1, lit}
+if lit then on = on + 1 end
+end
+end
+local invert = on > #cells / 2
+for _, e in ipairs(cells) do
+if e[3] ~= invert then g[e[1]][e[2]] = 1 end
+end
+return g
+end
+local cnt = 0
+for i = 1, n do
+local o = items[i]
+if frameValue(o) > 0.5 then
 local x0 = math.floor((o.AbsolutePosition.X - ox) / cw + 0.5)
-local y0 = math.floor((o.AbsolutePosition.Y - oy) / ch + 0.5)
+local y0 = math.floor((o.AbsolutePosition.Y - oy) / chh + 0.5)
 local x1 = math.floor((o.AbsolutePosition.X + o.AbsoluteSize.X - ox) / cw + 0.5) - 1
-local y1 = math.floor((o.AbsolutePosition.Y + o.AbsoluteSize.Y - oy) / ch + 0.5) - 1
+local y1 = math.floor((o.AbsolutePosition.Y + o.AbsoluteSize.Y - oy) / chh + 0.5) - 1
 for r = math.max(0, y0), math.min(ROWS - 1, y1) do
 for c = math.max(0, x0), math.min(COLS - 1, x1) do g[r + 1][c + 1] = 1 end
 end
@@ -662,32 +938,45 @@ local img = p.ImageContent.Object
 if not img then return nil end
 local sz = img.Size
 local buf = img:ReadPixels(Vector2.new(0, 0), sz)
-local out = {}
+local out, vals, lo, hi = newGrid(), {}, 2, -1
 for r = 1, ROWS do
-out[r] = {}
+vals[r] = {}
 for c = 1, COLS do
 local x = math.floor((c - 0.5) * sz.X / COLS)
 local y = math.floor((r - 0.5) * sz.Y / ROWS)
 local i = (y * sz.X + x) * 4
-out[r][c] = ((buf[i + 1] + buf[i + 2] + buf[i + 3]) / 3 > 0.5) and 1 or 0
+local v = (buf[i + 1] + buf[i + 2] + buf[i + 3]) / 3
+vals[r][c] = v
+if v < lo then lo = v end
+if v > hi then hi = v end
 end
 end
+if hi - lo < 0.15 then return nil end
+local thr, on = (lo + hi) / 2, 0
+for r = 1, ROWS do for c = 1, COLS do if vals[r][c] > thr then on = on + 1 end end end
+local invert = on > ROWS * COLS / 2
+for r = 1, ROWS do for c = 1, COLS do if (vals[r][c] > thr) ~= invert then out[r][c] = 1 end end end
 return out
 end)
 return ok and g or nil
 end
 
-local function readGuiRows(gui)
-local p = findPanel(gui)
+local function readGuiRows(gui, c)
+local p = c and c.panel
+if not (p and p.Parent) then
+p = findPanel(gui)
+if c then c.panel = p end
+end
 if not p then return nil end
 local g = readByFrames(p) or readByPixels(p)
 if not g then return nil end
-local rows = {}
+local rows, ink = {}, 0
 for r = 1, ROWS do
 local t = {}
-for c = 1, COLS do t[c] = g[r][c] end
+for cc = 1, COLS do t[cc] = g[r][cc] ink = ink + g[r][cc] end
 rows[r] = table.concat(t)
 end
+if ink < 25 or ink > 700 then return nil, "หมึก=" .. ink end
 return rows
 end
 
@@ -700,77 +989,162 @@ end
 return n
 end
 
-local startRound
-function startRound(ch)
+
+local function handleWrong(c, gui)
+local t0 = os.clock()
+refresh("[trace] เริ่มอ่านภาพใหม่")
+local old, rr, d = c.rows, nil, nil
+local limit = math.max(6, 25 * dt)
+while os.clock() - t0 < limit do
+task.wait(math.max(0.25, 2 * poll()))
+if cur ~= c or not alive or not validGui(gui) then return end
+local r2 = readGuiRows(gui, c)
+if r2 then
+rr, d = r2, diffCells(r2, old)
+if d >= 20 then break end
+end
+end
+if cur ~= c then return end
+refresh("[trace] อ่านภาพใหม่เสร็จ d=" .. tostring(d))
+local depth = c.depth or 0
+if not rr then
+c.guiInfo = (c.guiInfo or "") .. " | อ่านภาพใหม่จากจอไม่ได้: " .. panelInfo(gui)
+return
+end
+if depth >= 4 then c.guiInfo = (c.guiInfo or "") .. " | ลองครบแล้ว ปล่อยให้ตอบเอง" return end
+if d >= 20 then
+c.guiInfo = (c.guiInfo or "") .. " | ภาพใหม่ต่างจากเดิม " .. d .. " ช่อง"
+closeRound(true)
+startRound({rows = rr}, {dl = c.dl, depth = depth + 1, src = "screen-retry"})
+return
+end
+
+if c.pred and c.alts and c.m then
+local k = 1
+for i = 2, 3 do if c.m[i] < c.m[k] then k = i end end
+local p2 = c.pred:sub(1, k - 1) .. tostring(c.alts[k]) .. c.pred:sub(k + 1)
+c.guiInfo = (c.guiInfo or "") .. " | ภาพเดิม ลองเลขรอง หลักที่ " .. k .. " -> " .. p2
+closeRound(true)
+startRound({rows = old}, {dl = c.dl, depth = depth + 1, forcePred = p2, src = "alt"})
+end
+end
+
+
+function startRound(ch, opts)
 if not alive then return end
-if cur then closeRound(false) end
+opts = opts or {}
+if cur then
+if ch.token and cur.token == ch.token then return end
+if cur.fromScreen and cur.autoPressed and ch.token and not opts.depth then
+cur.token = cur.token or ch.token
+return
+end
+closeRound(false)
+end
 seq = seq + 1
-local c = {id = seq, t = os.clock(), rows = rowsOf(ch), typed = {}, pressLog = {}, token = ch.token}
+local now = os.clock()
+local secs = tonumber(ch.seconds) or (ch.token and 20 or 14)
+local c = {id = seq, t = now, dl = opts.dl or (now + math.min(math.max(secs, 5), 30) - 0.5), rows = rowsOf(ch), typed = {},
+pressLog = {}, token = ch.token, conns = {}, depth = opts.depth, src = opts.src or (ch.token and "push" or "screen"),
+fromScreen = (ch.token == nil)}
 cur = c
-G.__FCS_ACTIVE_UNTIL = os.clock() + 100
+G.__FCS_ACTIVE_UNTIL = now + 100
 refresh("เจอเช็คแล้ว กำลังอ่านเลข...")
-task.spawn(function()
+local function RC(sig, f)
+local cn = sig:Connect(function(...)
+local ok, err = pcall(f, ...)
+if not ok then noteErr(err) end
+end)
+c.conns[#c.conns + 1] = cn
+return cn
+end
+spawnSafe(function()
 local gui
-for _ = 1, 80 do
-gui = getFishGui()
+local t0 = os.clock()
+while os.clock() - t0 < math.max(8, 40 * dt) do
+gui = getFishGui(true)
 if gui then break end
-task.wait(0.1)
+task.wait(poll())
+if cur ~= c then return end
 end
 if not gui then return end
-C(gui.AncestryChanged, function()
-if cur == c and not gui:IsDescendantOf(game) then
+c.guiAt = c.guiAt or os.clock()
+c.gui = gui
+RC(gui.AncestryChanged, function()
+if cur == c and not validGui(gui) then
 c.human = c.pending
 closeRound(true)
 end
 end)
 local tl = gui:FindFirstChild("TextLabel")
 if not tl then return end
-task.spawn(function()
-task.wait(0.7)
-if cur ~= c then return end
-local rr = readGuiRows(gui)
-c.guiInfo = rr and ("อ่านจากจอได้ ต่างจาก Push " .. diffCells(rr, c.rows) .. " ช่อง") or ("อ่านจากจอไม่ได้: " .. panelInfo(gui))
-end)
-tl:GetPropertyChangedSignal("Text"):Connect(function()
+c.label = tl
+c.leftSeen = tonumber(tostring(tl.Text):match("ตอบผิดได้อีก%s*(%d+)"))
+RC(tl:GetPropertyChangedSignal("Text"), function()
 if cur ~= c then return end
 local t = tl.Text
 if t:match("^%d$") then
 c.typed[#c.typed + 1] = t
-elseif t:find("กำลังตรวจ") then
+elseif t:find("กำลังตรวจ", 1, true) then
 local n = #c.typed
 c.submitted = true
 if n >= 3 then c.pending = table.concat(c.typed, "", n - 2, n) end
-elseif t:find("ตอบผิดได้อีก") and c.submitted then
+elseif t:find("ตอบผิดได้อีก", 1, true) then
+local nleft = tonumber(t:match("ตอบผิดได้อีก%s*(%d+)"))
+
+if not c.wrongSeen and (c.submitted or (nleft and c.leftSeen and nleft < c.leftSeen)) then
 c.wrongSeen = true
 c.pending = nil
 c.typed = {}
+spawnSafe(handleWrong, c, gui)
+end
+if nleft and not c.leftSeen then c.leftSeen = nleft end
+end
+end)
 
-task.spawn(function()
-task.wait(0.8)
-if cur ~= c then return end
-local rr = readGuiRows(gui)
-if not rr then c.guiInfo = (c.guiInfo or "") .. " | อ่านภาพใหม่จากจอไม่ได้: " .. panelInfo(gui) return end
-local d = diffCells(rr, c.rows)
-c.guiInfo = (c.guiInfo or "") .. " | ภาพใหม่ต่างจากเดิม " .. d .. " ช่อง"
-if d < 20 then return end
-closeRound(true)
-startRound({rows = rr})
+if opts.depth then return end
+task.wait(math.max(0.7, 3 * dt))
+if cur ~= c or not validGui(gui) then return end
+local rr = readGuiRows(gui, c)
+c.guiInfo = rr and ("อ่านจากจอได้ ต่างจาก Push " .. diffCells(rr, c.rows) .. " ช่อง") or ("อ่านจากจอไม่ได้: " .. panelInfo(gui))
+if not modProbed then
+modProbed = true
+pcall(function()
+local sh = RS:FindFirstChild("Shared")
+local m = sh and sh:FindFirstChild("FishCheckUI")
+if m and require then
+local t = require(m)
+if type(t) == "table" then
+local ks = {}
+for k, v in pairs(t) do ks[#ks + 1] = tostring(k) .. ":" .. type(v) end
+table.sort(ks)
+c.guiInfo = c.guiInfo .. " | FishCheckUI=" .. table.concat(ks, ",")
+end
+end
 end)
 end
 end)
-end)
-task.spawn(function()
-local last = os.clock()
+spawnSafe(function()
 local t0 = os.clock()
-local pred, m, f = solveRows(c.rows, function()
-if os.clock() - last > 0.03 then task.wait(); last = os.clock() end
-end)
+local pred, m, f, alts
+if opts.forcePred then
+pred = opts.forcePred
+m, f = {0, 0, 0}, {0, 0, 0}
+else
+
+local slice = math.max(0.03, math.min(0.2, dt * 1.5))
+local last = os.clock()
+pred, m, f, alts = solveRows(c.rows, function()
+if os.clock() - last > slice then task.wait(); last = os.clock() end
+end, timeLeft(c) < 12)
+end
 if cur ~= c then return end
 if not pred then refresh("อ่านภาพไม่ได้ ตอบเองครับ") return end
-c.pred, c.m, c.f, c.conf = pred, m, f, confident(m, f)
+c.pred, c.m, c.f, c.alts = pred, m, f, alts
+c.conf = opts.forcePred and false or confident(m, f)
 c.solveT = os.clock() - t0
 refresh("อ่านได้ " .. pred .. (c.conf and " (มั่นใจ)" or " (ไม่ชัวร์)") .. "")
-runAuto(c, ch, c.rows, pred, m)
+runAuto(c, pred)
 end)
 end
 
@@ -780,47 +1154,45 @@ startRound(p.check or p)
 end)
 
 
+local openBusy = false
 local function onOpened(byGui)
-task.wait(1.6)
+if openBusy then return end
+openBusy = true
+local ok, err = pcall(function()
+
+task.wait((os.clock() - lastClose < 6) and math.max(0.5, 2 * dt) or math.max(1.6, 4 * dt))
 if not alive then return end
 if not byGui and LP:GetAttribute("SaimaiFishCheckOpen") ~= true then return end
-local gui = getFishGui()
-if not gui or not gui:IsDescendantOf(game) then return end
+local gui = getFishGui(true)
+if not gui or not validGui(gui) then return end
 if cur and os.clock() - cur.t < 45 then return end
 local rr
 for _ = 1, 10 do
 rr = readGuiRows(gui)
 if rr then break end
-task.wait(0.3)
-gui = getFishGui()
+task.wait(math.max(0.3, 2 * dt))
+gui = getFishGui(true)
 if not gui then return end
 end
 if not rr then
 pushLog("เจอหน้าต่างเช็คแต่อ่านภาพจากจอไม่ได้: " .. panelInfo(gui) .. "\n" .. describeGui(gui))
 return
 end
+if cur and os.clock() - cur.t < 45 then return end
 startRound({rows = rr})
-if cur then
-local c = cur
-c.fromScreen = true
-
-C(gui.AncestryChanged, function()
-if cur == c and not gui:IsDescendantOf(game) then
-c.human = c.pending
-closeRound(true)
-end
 end)
-end
+openBusy = false
+if not ok then noteErr(err) end
 end
 
 
 C(LP:GetAttributeChangedSignal("SaimaiFishCheckOpen"), function()
-if LP:GetAttribute("SaimaiFishCheckOpen") == true then task.spawn(onOpened) end
+if LP:GetAttribute("SaimaiFishCheckOpen") == true then spawnSafe(onOpened) end
 end)
 
 local function watchGui(r)
 C(r.ChildAdded, function(ch)
-if ch.Name == "FishCheck" then task.spawn(onOpened, true) end
+if ch.Name == "FishCheck" then spawnSafe(onOpened, true) end
 end)
 end
 local rg = PG:FindFirstChild("RPSet2Gui")
@@ -829,27 +1201,38 @@ C(PG.ChildAdded, function(ch)
 if ch.Name == "RPSet2Gui" then watchGui(ch) end
 end)
 
-C(PG.DescendantAdded, function(o)
-if o.Name == "Key_11" and o:IsA("TextButton") then task.spawn(onOpened, true) end
+
+conns[#conns + 1] = PG.DescendantAdded:Connect(function(o)
+if o.Name == "Key_11" and o.ClassName == "TextButton" then spawnSafe(onOpened, true) end
 end)
-if LP:GetAttribute("SaimaiFishCheckOpen") == true then task.spawn(onOpened) end
+if LP:GetAttribute("SaimaiFishCheckOpen") == true then spawnSafe(onOpened) end
+
+spawnSafe(measureDt, 6)
 
 task.spawn(function()
+local k = 0
 while alive do
 G.__FCS_BEAT = os.clock()
 local okp, inGame = pcall(function() return push:IsDescendantOf(game) and Request:IsDescendantOf(game) end)
 if okp and not inGame then G.__FCS_DEAD = true alive = false break end
-if cur and os.clock() - cur.t > 20 and not getFishGui() then
-cur = nil
-G.__FCS_ACTIVE_UNTIL = 0
+local okb, errb = pcall(function()
+if cur and os.clock() - cur.t > 8 and cur.gui and cur.gui.Visible == false then
+closeRound(true)
 end
-if cur and os.clock() - cur.t > 90 then cur = nil G.__FCS_ACTIVE_UNTIL = 0 end
+if cur and os.clock() - cur.t > 20 and not getFishGui(false) then
+closeRound(false)
+end
+if cur and os.clock() - cur.t > 90 then closeRound(false) end
+if not cur then G.__FCS_ACTIVE_UNTIL = 0 end
+k = k + 1
+if not cur and k % 3 == 0 then measureDt(4) end
+end)
+if not okb then noteErr(errb) end
 task.wait(10)
 end
 end)
 G.__FCS_READY = true
-print("[Solver v7] ทำงานพื้นหลัง AUTO เปิด (ปิด: getgenv().FishCheckAuto=false)")
-
+print("[Solver v8] ทำงานพื้นหลัง AUTO เปิด (ปิด: getgenv().FishCheckAuto=false)")
 end
 local tries = 0
 while gen == genv.SaimaiGen do
@@ -863,7 +1246,7 @@ warn("[Saimai] ตัวตอบเช็คเลขสะดุด จะส�
 end
 end)
 while gen == genv.SaimaiGen do
-task.wait(10)
+task.wait(3)
 if genv.__FCS_DEAD == true then break end
 if genv.__FCS_READY == true and os.clock() - (genv.__FCS_BEAT or 0) > 45 then break end
 end
@@ -874,7 +1257,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "28/12-4" }
+local Kit = { conns = {}, tints = {}, VERSION = "28/12-5" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
