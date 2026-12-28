@@ -14,7 +14,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 28/12-7 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-3 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1273,7 +1273,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "28/12-7" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-3" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -6633,7 +6633,7 @@ end)
 
 ;(function()
 local FILE = "Saimai_Webhook.txt"
-local url = "https://discord.com/api/webhooks/1567118474034020354/2_2NrKZTzd9EckZMh5jSUOQ7xd9bDtUdrwPkY9x4P3R1tgIG-O6O4HuFGqh54kbMTr_3"
+local url = "" -- ใส่ลิงก์เองในหน้าตั้งค่า (เก็บในเครื่องเท่านั้น)
 pcall(function()
 local saved = readfile(FILE)
 if saved ~= "" then url = saved end
@@ -7119,7 +7119,8 @@ end
 task.spawn(function()
 local env = (getgenv and getgenv()) or _G
 local mine = env.SaimaiGen
-local exp = env.JustHubExpiry
+local exp = tonumber(_G.JustHubExpiry)
+if not exp or exp <= 0 then exp = env.JustHubExpiry end
 if exp == nil then
 local ok, txt = pcall(readfile, "Saimai_KeyExpiry.txt")
 if ok and type(txt) == "string" then exp = tonumber(txt) or (txt:find("unknown", 1, true) and 0) or nil end
@@ -7148,7 +7149,7 @@ if not ok then return end
 while env.SaimaiGen == mine and gui.Parent do
 local left = exp > 0 and math.floor(exp - os.time()) or nil
 if not left then
-label.Text = "คีย์: ไม่ทราบเวลาหมดอายุ"
+label.Text = "คีย์: ไม่มีวันหมดอายุ (LIFETIME)"
 elseif left <= 0 then
 label.Text, label.TextColor3 = "คีย์หมดอายุแล้ว", Color3.fromRGB(255, 110, 110)
 else
@@ -7157,6 +7158,14 @@ label.Text = ("คีย์เหลือ %s%02d:%02d:%02d"):format(d > 0 and (
 math.floor(left % 86400 / 3600), math.floor(left % 3600 / 60), left % 60)
 label.TextColor3 = left < 3600 and Color3.fromRGB(255, 200, 90) or Color3.new(1, 1, 1)
 end
+
+local other
+pcall(function()
+local c = game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("JustHubClock")
+local f = c and c:FindFirstChildWhichIsA("Frame")
+other = f ~= nil and c.Enabled and f.Visible
+end)
+gui.Enabled = not other
 task.wait(1)
 end
 gui:Destroy()
@@ -7430,7 +7439,8 @@ local function fieldNames(t, prefix, out, depth)
     return out
 end
 local function saveExpiry(result, session_)
-    local exp = findExpiry(result, 0) or findExpiry(session_, 0)
+    local ui = tonumber(_G.JustHubExpiry) -- หน้าใส่คีย์คำนวณไว้แล้ว ใช้ค่าเดียวกัน
+    local exp = (ui and ui > 0 and ui) or findExpiry(result, 0) or findExpiry(session_, 0)
     local shared = (getgenv and getgenv()) or _G
     shared.JustHubExpiry = exp or 0
     pcall(function() writefile("Saimai_KeyExpiry.txt", exp and tostring(exp) or "unknown") end)
@@ -7485,10 +7495,12 @@ end
 
 -- สคริปต์ที่วางไว้ในไฟล์นี้: รันได้เลยหลังคีย์ผ่าน ไม่ต้องโหลด/ถอดรหัส
 if game_ and game_.run then
-    local ok, runErr = pcall(game_.run)
-    if ok then return true end
-    warn("[JustHub] " .. game_.name .. ": " .. tostring(runErr))
-    return false, "RUNTIME"
+    -- รันแยกเธรด แล้วคืน true ทันที หน้าใส่คีย์จะได้โชว์กล่องเวลาโดยไม่ต้องรอสคริปต์ทำงานจบ
+    task.spawn(function()
+        local ok, runErr = pcall(game_.run)
+        if not ok then warn("[JustHub] " .. game_.name .. ": " .. tostring(runErr)) end
+    end)
+    return true
 end
 
 local pw = session.decKey
