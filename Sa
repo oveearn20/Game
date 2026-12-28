@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 28/12-5 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-21 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -14,6 +14,39 @@ local Players = game:GetService("Players")
 while not Players.LocalPlayer do task.wait(0.1) end
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+
+local PC = { on = not UIS.TouchEnabled }
+
+function PC.hit(x, y)
+local ok, found = pcall(function()
+local top = game:GetService("GuiService"):GetGuiInset()
+local list = game:GetService("Players").LocalPlayer.PlayerGui:GetGuiObjectsAtPosition(x - top.X, y - top.Y)
+for _, o in ipairs(list) do
+if o:IsA("TextLabel") and o.Text == "BACK HOSPITAL" then return true end
+local p = o
+while p and p:IsA("GuiObject") do
+if p:IsA("GuiButton") or p.Active then return true end
+p = p.Parent
+end
+end
+return false
+end)
+return not ok or found == true
+end
+function PC.mouse(input, x, y, down)
+if PC.on then
+if down then
+PC.held = PC.hit(x, y)
+if not PC.held then return end
+elseif not PC.held then return
+else PC.held = false end
+end
+input:SendMouseButtonEvent(x, y, 0, down, game, 0)
+end
+function PC.touch(input, id, state, x, y)
+if not PC.on then input:SendTouchEvent(id, state, x, y)
+elseif state == 0 or state == 2 then PC.mouse(input, x, y, state == 0) end
+end
 local PathfindingService = game:GetService("PathfindingService")
 local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
@@ -1257,7 +1290,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "28/12-5" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-21" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -1737,7 +1770,7 @@ Kit.glow(Kit.stroke(panel, c.white, 0.2, 1.4), 35)
 local zoom = Kit.make("UIScale", {}, panel)
 local function fit()
 local s = gui.AbsoluteSize
-if s.X > 50 and s.Y > 50 then zoom.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.9, 1.6) end
+if s.X > 50 and s.Y > 50 then zoom.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.9, PC.on and 1 or 1.6) end
 end
 conns[1] = gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 fit()
@@ -1855,13 +1888,13 @@ local at = btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiSer
 local input = game:GetService("VirtualInputManager")
 gui.Enabled = false
 if way == 3 then
-input:SendMouseButtonEvent(at.X, at.Y, 0, true, game, 0)
+PC.mouse(input, at.X, at.Y, true)
 task.wait(0.06)
-input:SendMouseButtonEvent(at.X, at.Y, 0, false, game, 0)
+PC.mouse(input, at.X, at.Y, false)
 else
-input:SendTouchEvent(6, 0, at.X, at.Y)
+PC.touch(input, 6, 0, at.X, at.Y)
 task.wait(0.06)
-input:SendTouchEvent(6, 2, at.X, at.Y)
+PC.touch(input, 6, 2, at.X, at.Y)
 end
 end)
 gui.Enabled = true
@@ -3251,8 +3284,37 @@ setMove(Vector3.zero)
 end
 
 
+
+function STATS.shift(down)
+if (STATS.shiftDown == true) == down then return end
+STATS.shiftDown = down
+game:GetService("VirtualInputManager"):SendKeyEvent(down, Enum.KeyCode.LeftShift, false, game)
+end
+function STATS.pcRun()
+local hum, ch = humanoid(), lp.Character
+if not hum or seated() or os.clock() - (STATS.moveSeen or 0) > 0.6 then return STATS.shift(false) end
+if UIS:GetFocusedTextBox() then return STATS.shift(false) end
+local function running() return hum.WalkSpeed > 11 or ch:GetAttribute("Saimai_LocoAnim") == "LocoSprint" end
+local fails = STATS.runFails or 0
+local ready = os.clock() - (STATS.runTried or -9) >= (fails >= 6 and 10 or 1)
+if STATS.mayRun() then
+if running() then STATS.runFails = 0 return end
+if hum.WalkSpeed < 5 or not ready then return end
+STATS.runTried, STATS.runFails = os.clock(), fails + 1
+if STATS.shiftDown then STATS.shift(false) task.wait(0.05) end
+STATS.shift(true)
+task.wait(0.4)
+else
+if STATS.shiftDown then STATS.shift(false) task.wait(0.4) end
+if running() and ready then
+STATS.runTried = os.clock()
+STATS.shift(true) task.wait(0.08) STATS.shift(false)
+end
+end
+end
 function STATS.walkMode()
 pcall(function()
+if PC.on then return STATS.pcRun() end
 local hum, ch = humanoid(), lp.Character
 if not hum or seated() then return end
 if os.clock() - (STATS.moveSeen or 0) > 0.6 then return end
@@ -3277,13 +3339,13 @@ local at = STATS.point and STATS.point(btn)
 or (btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset())
 local restore = STATS.uncover and STATS.uncover(btn) or function() end
 if fails % 3 == 2 then
-input:SendMouseButtonEvent(at.X, at.Y, 0, true, game, 0)
+PC.mouse(input, at.X, at.Y, true)
 task.wait(0.08)
-input:SendMouseButtonEvent(at.X, at.Y, 0, false, game, 0)
+PC.mouse(input, at.X, at.Y, false)
 else
-input:SendTouchEvent(8, 0, at.X, at.Y)
+PC.touch(input, 8, 0, at.X, at.Y)
 task.wait(0.08)
-input:SendTouchEvent(8, 2, at.X, at.Y)
+PC.touch(input, 8, 2, at.X, at.Y)
 end
 restore()
 task.wait(0.4)
@@ -3567,10 +3629,10 @@ rp.RespectCanCollide = true
 local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -9, 0), rp)
 return hit and hit.Material ~= Enum.Material.Water and hit.Position.Y or nil
 end
-local function taken(pos)
+local function taken(pos, radius)
 for _, pl in ipairs(Players:GetPlayers()) do
 local other = pl ~= lp and pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
-if other and (other.Position - pos).Magnitude < 5 then return true end
+if other and (other.Position - pos).Magnitude < (radius or 5) then return true end
 end
 return false
 end
@@ -3588,8 +3650,52 @@ if hit and (hit.Material == Enum.Material.Water or name:find("water") or name:fi
 end
 return false
 end
+
+local SPOTS = {
+{ 7260.74, -72.82, -0.141, 0.990 },
+{ 7273.41, -65.93, -0.210, 0.978 },
+{ 7269.71, -67.73, -0.422, 0.907 },
+{ 7281.24, -61.57, 0.104, 0.995 },
+{ 7286.99, -57.60, 0.608, 0.794 },
+{ 7284.41, -59.43, -0.617, 0.787 },
+{ 7291.83, -62.69, 0.912, -0.411 },
+{ 7314.61, -104.37, 0.917, 0.398 },
+{ 7312.65, -97.83, 0.248, 0.969 },
+{ 7307.72, -91.17, 0.447, 0.895 },
+{ 7302.85, -81.82, -0.037, 0.999 },
+{ 7297.60, -72.00, -0.164, 0.986 } }
+local cur, used = nil, {}
+local function spotPos(i) return Vector3.new(SPOTS[i][1], 636.72, SPOTS[i][2]) end
+local function choose()
+for _ = 1, 2 do
+local pick, best = nil, math.huge
+for k = 0, #SPOTS - 1 do
+local i = (lp.UserId + k) % #SPOTS + 1
+if not used[i] and not taken(spotPos(i), 3) then
+if not cur then return i end
+local d = (spotPos(i) - spotPos(cur)).Magnitude
+if d < best then pick, best = i, d end
+end
+end
+if pick then return pick end
+table.clear(used)
+end
+return nil
+end
+local function useSpot()
+faceDir = Vector3.new(SPOTS[cur][3], 0, SPOTS[cur][4]).Unit
+waterDir = faceDir
+STATS.fishBase = spotPos(cur)
+STAND_POS = STATS.here or spotPos(cur)
+end
 function nextSpot()
 STATS.here = nil
+if cur then
+if (Fish.dry or 0) <= 1 then table.clear(used) end
+used[cur] = true
+cur = choose() or cur
+return true
+end
 if not waterDir then return false end
 if (Fish.dry or 0) <= 1 then table.clear(tried) end
 local side = Vector3.new(-waterDir.Z, 0, waterDir.X)
@@ -3618,6 +3724,9 @@ end
 return false
 end
 function applyNear()
+if STATS.here and taken(STATS.here, 3) then STATS.here = nil end
+if not cur or (not STATS.here and taken(spotPos(cur), 3)) then cur = choose() end
+if cur then return useSpot() end
 local point
 pcall(function()
 local d = HttpService:JSONDecode(readfile("Saimai_Warp.json"))
@@ -4223,9 +4332,9 @@ end
 local function vim() return game:GetService("VirtualInputManager") end
 local tapFix = Vector2.zero
 local function touchAt(p)
-vim():SendTouchEvent(7, 0, p.X, p.Y)
+PC.touch(vim(), 7, 0, p.X, p.Y)
 task.wait(0.03)
-vim():SendTouchEvent(7, 2, p.X, p.Y)
+PC.touch(vim(), 7, 2, p.X, p.Y)
 end
 
 local TAP_FILE = "Saimai_Taps.json"
@@ -4318,9 +4427,9 @@ end
 end,
 function(btn)
 local p = screenPoint(btn)
-vim():SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+PC.mouse(vim(), p.X, p.Y, true)
 task.wait(0.03)
-vim():SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+PC.mouse(vim(), p.X, p.Y, false)
 end,
 function(btn) firesignal(btn.Activated) end,
 function(btn) firesignal(btn.MouseButton1Click) end,
@@ -4470,6 +4579,10 @@ local report = { "open_pad " .. best.Parent:GetFullName() }
 local pg = lp:FindFirstChild("PlayerGui")
 local function spawnButton()
 local b = guiAt({ pad.menu, "Background", "HeroStage", "DetailsArea", "BottomRow", "SpawnActionBtn" })
+if not shownGui(b) then
+local root = pg and pg:FindFirstChild(pad.menu)
+b = root and root:FindFirstChild("SpawnActionBtn", true)
+end
 return shownGui(b) and b or nil
 end
 local function menuOpen() return spawnButton() ~= nil end
@@ -4477,8 +4590,8 @@ local function menuOpen() return spawnButton() ~= nil end
 if not fresh() then
 setStatus("เปิดเมนู" .. pad.label .. "...")
 
-remote:FireServer("open_pad", best)
-waitFor(menuOpen, 3, alive)
+if not menuOpen() then remote:FireServer("open_pad", best) end
+waitFor(menuOpen, 5, alive)
 if not menuOpen() then
 local openBtn = guiAt({ "SaimaiGarageTouch", "OpenGarage" })
 setStatus("เปิดเมนู" .. pad.label .. " วิธีที่ 2 แตะปุ่ม...")
@@ -4490,18 +4603,28 @@ pressPrompt(best, menuOpen, alive)
 end
 
 carLocked = false
+if menuOpen() then
+
+local last, still = nil, 0
+for _ = 1, 30 do
+local b = spawnButton()
+local at = b and b.AbsolutePosition
+still = (at and last and (at - last).Magnitude < 1) and still + 1 or 0
+last = at
+if still >= 4 or not alive() then break end
+task.wait(0.15)
+end
+task.wait(1)
+for round = 1, 3 do
 local button = spawnButton()
-if button then
-setStatus(kind == "pound" and "กดพาวรถกลับ..." or "กดปุ่มเบิกรถ...")
-pressGui(button, fresh, alive, true)
-waitFor(fresh, 4, alive)
+if fresh() or not button or not alive() then break end
+setStatus(("%s ครั้งที่ %d/3 รอรถ..."):format(kind == "pound" and "กดพาวรถกลับ" or "กดเบิกรถ", round))
+pressGui(button, fresh, alive, round == 1)
+waitFor(fresh, 8, alive)
+end
 else
 report[#report + 1] = "ไม่เจอปุ่ม SpawnActionBtn"
 end
-end
-if not fresh() and spawnButton() then
-pressGui(spawnButton(), fresh, alive)
-waitFor(fresh, 2, alive)
 end
 
 
@@ -4530,7 +4653,7 @@ setStatus(kind == "pound" and "พาวรถไม่ติด จะลอง
 local close = pg and pg:FindFirstChild(pad.menu)
 close = close and close:FindFirstChild("EscCloseBtn", true)
 if close and menuOpen() then pressGui(close, function() return not menuOpen() end, alive) end
-task.wait(1)
+task.wait(4)
 return false
 end
 waitFor(driverSeated, 2, alive)
@@ -4567,7 +4690,7 @@ for i = #poundTimes, 1, -1 do
 if os.clock() - poundTimes[i] > 3600 then table.remove(poundTimes, i) end
 end
 UI.poor = UI.bank ~= nil and UI.bank < POUND_FEE
-return #poundTimes < 6 and not UI.poor
+return #poundTimes < 30 and not UI.poor
 end
 
 
@@ -4591,9 +4714,8 @@ lost = car == UI.ghost or flat(at, hrp.Position) >= 400 or math.abs(at.Y - hrp.P
 beside = not lost and flat(at, hrp.Position) < 60
 end
 
-local tired = STATS.noCar ~= nil and os.clock() < STATS.noCar
-local noPound = tired or poundFails >= 2 or not canPound()
-if (noPound and spawnFails >= (tired and 1 or 2)) or os.clock() - began > 480 then
+local noPound = poundFails >= 5 or not canPound()
+if (noPound and spawnFails >= 2) or os.clock() - began > 480 then
 STATS.noCar, STATS.wasPoor = os.clock() + 600, UI.poor
 setStatus("หารถไม่ได้ทุกทาง เดินไปแทน")
 return false
@@ -4692,7 +4814,7 @@ local hrp = rootPart()
 if not hrp then return false end
 local _, pad = UI.nearestPad("spawn")
 
-local onFoot = not seated() and not myCar() and pad ~= nil and flat(hrp.Position, pad) > flat(hrp.Position, foot)
+local onFoot = not seated() and not myCar() and pad ~= nil and flat(hrp.Position, foot) < 120 and flat(hrp.Position, pad) > flat(hrp.Position, foot)
 if not onFoot and getInCar(alive) then
 for try = 1, 2 do
 if drive(i, alive) then
@@ -4950,12 +5072,15 @@ if #items == 0 then closeShop(alive) return true end
 
 local money = UI.bank or math.huge
 
-if STATS.noCar and not myCar() and not STATS.noRod() and money >= (bag("Balt") >= 20 and 1000 or 1400) then money -= 1000 end
+if not myCar() and not STATS.noRod() and money >= 1400 then money -= 1000 end
 local cost = 0
 for _, it in ipairs(items) do cost += it.qty * PRICE[it.id] end
 if cost > money then
+local first = bag("Water") < 3 and money >= 260
+local rank = { RodLv1 = 1, Balt = 3, Water = first and 2 or 4 }
+table.sort(items, function(x, y) return rank[x.id] < rank[y.id] end)
 for _, it in ipairs(items) do
-if it.id == "Water" then it.qty = math.min(it.qty, 3) end
+if it.id == "Water" then it.qty = math.min(it.qty, first and 1 or 3) end
 end
 end
 local can = {}
@@ -5004,15 +5129,22 @@ end
 problem = tostring(ok and type(res) == "table" and res.msg or res)
 if problem:find("เร็วเกินไป", 1, true) then
 task.wait(2)
-elseif problem:find("เงิน", 1, true) and (problem:find("ไม่พอ", 1, true) or problem:find("ไม่เพียงพอ", 1, true)) then
-if (UI.batch or 50) <= 1 then
+elseif (problem:find("เงิน", 1, true) or problem:find("ยอด", 1, true)) and (problem:find("พอ", 1, true)) then
+local asked1 = 0
+for _, it in ipairs(can) do asked1 = math.max(asked1, it.qty) end
+if asked1 <= 1 then
 problem = "เงินในธนาคารไม่พอ"
 break
 end
-UI.batch = math.max(1, math.floor((UI.batch or 50) / 4))
+UI.batch = math.max(1, math.floor(asked1 / 4))
 elseif problem:find("ตะกร้า", 1, true) then
 UI.batch = math.max(1, math.floor((UI.batch or 50) / 2))
 else
+if refused >= 2 then
+local asked1 = 0
+for _, it in ipairs(can) do asked1 = math.max(asked1, it.qty) end
+UI.batch = math.max(1, math.floor(asked1 / 2))
+end
 UI.receipt = nil
 closeShop(alive)
 end
@@ -5883,11 +6015,11 @@ end
 local function fit()
 local s = gui.AbsoluteSize
 if s.X < 50 or s.Y < 50 then return end
-local base = math.clamp(math.min(s.X * 0.96 / W, s.Y * 0.86 / H), 0.55, 1.9)
+local base = math.clamp(math.min(s.X * 0.96 / W, s.Y * 0.86 / H), 0.55, PC.on and 1 or 1.9)
 zoom = math.min(base * (SIZES[CFG.size] or 1), s.X * 0.99 / W, s.Y * 0.97 / H)
 scale.Scale = zoom
-pillScale.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.85, 1.6)
-boardScale.Scale = math.clamp(math.min(s.X / 470, s.Y / 300), 0.6, 2.4)
+pillScale.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.85, PC.on and 1 or 1.6)
+boardScale.Scale = math.clamp(math.min(s.X / 470, s.Y / 300), 0.6, PC.on and 1.2 or 2.4)
 Kit.keep(shell, W * zoom, H * zoom)
 Kit.keep(pill, 152 * pillScale.Scale, 44 * pillScale.Scale)
 end
@@ -6329,7 +6461,7 @@ add("ขายปลา", RS:FindFirstChild("SaimaiFarmSell") ~= nil, nil)
 add("ตู้ซื้อ", remoteAt("SaimaiVending", "Request") ~= nil and remoteAt("SaimaiVending", "Open") ~= nil, nil)
 add("โรงรถ", RS:FindFirstChild("VehicleGarageAction") ~= nil or nil, not RS:FindFirstChild("VehicleGarageAction") and "ใช้ปุ่ม E ที่จุดเบิกแทน" or nil)
 local pad = lp.PlayerGui:FindFirstChild("SaimaiMobileControlsGui")
-add("ปุ่มวิ่ง", pad ~= nil and pad:FindFirstChild("MBtn_sprint", true) ~= nil or nil, not pad and "ไม่เจอ จะเดินปกติแทน" or nil)
+add("ปุ่มวิ่ง", PC.on or pad ~= nil and pad:FindFirstChild("MBtn_sprint", true) ~= nil or nil, PC.on and "คอม: ใช้ปุ่ม Shift" or not pad and "ไม่เจอ จะเดินปกติแทน" or nil)
 add("อาหาร", bag("Water") + bag("Food") > 0 or nil, bag("Water") + bag("Food") == 0 and "ไม่มีของกิน จะซื้อรอบหน้า" or nil)
 STATS.checks = out
 local bad = {}
@@ -6999,9 +7131,9 @@ for _, o in ipairs(ui and ui:GetDescendants() or {}) do
 if o:IsA("TextLabel") and o.Text == "BACK HOSPITAL" then
 local at = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
 local restore = STATS.uncover(o)
-input:SendTouchEvent(9, 0, at.X, at.Y)
+PC.touch(input, 9, 0, at.X, at.Y)
 task.wait(0.08)
-input:SendTouchEvent(9, 2, at.X, at.Y)
+PC.touch(input, 9, 2, at.X, at.Y)
 restore()
 return
 end
@@ -7019,12 +7151,13 @@ since = since or os.clock()
 local left = 182 - (os.clock() - since)
 pcall(function()
 local r = tonumber(lp:GetAttribute("SaimaiDeathDeadline")) - workspace:GetServerTimeNow()
-if r > -600 and r < 600 then left = r + 2 end
+if r > -600 and r < 600 then left = r + 0.15 end
 end)
+Guard.nearRespawn = left < 6
 if left > 0 then
 Guard.deadText = ("ตายอยู่ อีก %d วิจะกดเกิด"):format(math.ceil(left))
 elseif (Farm.on or Guard.restarting or CFG.auto) and os.clock() >= nextTry then
-tries, nextTry = tries + 1, os.clock() + 5
+tries, nextTry = tries + 1, os.clock() + (tries < 3 and 1 or 5)
 Guard.deadText = "กดเกิดใหม่ ครั้งที่ " .. tries
 pcall(press, tries)
 end
@@ -7032,7 +7165,7 @@ setStatus(Guard.deadText or "ตายอยู่")
 else
 since, tries, nextTry, Guard.deadText = nil, 0, 0, nil
 end
-task.wait(1)
+task.wait(since and os.clock() - since > 1 and Guard.nearRespawn and 0.1 or 1)
 end
 end)
 end
@@ -7051,6 +7184,7 @@ Guard.dead, Guard.restarting, Farm.on = true, false, false
 STATS.guardId = 0
 if Farm.thread then pcall(task.cancel, Farm.thread) end
 pcall(STATS.release)
+pcall(STATS.shift, false)
 pcall(function() RunService:Set3dRenderingEnabled(true) end)
 pcall(function() setfpscap(60) end)
 stopAll()
