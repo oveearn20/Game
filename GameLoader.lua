@@ -1,3 +1,6 @@
+-- ใส่ลิงก์เว็บ Saimai Fleet ของคุณในเครื่องหมายคำพูดบรรทัดล่าง เช่น "https://wispy-wind-d3a9.ชื่อบัญชี.workers.dev"
+local WEB_URL = "https://wispy-wind-d3a9.cenaa12345678.workers.dev"
+;(getgenv and getgenv() or _G).SaimaiWebURL = WEB_URL
 local LS = loadstring or load
 _G.JustHubCache = _G.JustHubCache or {}
 
@@ -14,7 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 29/12-3 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-18 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -22,6 +25,7 @@ local SRC = [==[
 local genv = (getgenv and getgenv()) or _G
 genv.SaimaiGen = (genv.SaimaiGen or 0) + 1
 local gen = genv.SaimaiGen
+local viaHub = type(genv.JustHubSession) == "table"
 do
 local t = os.clock()
 while not game:IsLoaded() and os.clock() - t < 60 do task.wait(0.2) end
@@ -30,6 +34,39 @@ local Players = game:GetService("Players")
 while not Players.LocalPlayer do task.wait(0.1) end
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+
+local PC = { on = not UIS.TouchEnabled }
+
+function PC.hit(x, y)
+local ok, found = pcall(function()
+local top = game:GetService("GuiService"):GetGuiInset()
+local list = game:GetService("Players").LocalPlayer.PlayerGui:GetGuiObjectsAtPosition(x - top.X, y - top.Y)
+for _, o in ipairs(list) do
+if o:IsA("TextLabel") and o.Text == "BACK HOSPITAL" then return true end
+local p = o
+while p and p:IsA("GuiObject") do
+if p:IsA("GuiButton") or p.Active then return true end
+p = p.Parent
+end
+end
+return false
+end)
+return not ok or found == true
+end
+function PC.mouse(input, x, y, down)
+if PC.on then
+if down then
+PC.held = PC.hit(x, y)
+if not PC.held then return end
+elseif not PC.held then return
+else PC.held = false end
+end
+input:SendMouseButtonEvent(x, y, 0, down, game, 0)
+end
+function PC.touch(input, id, state, x, y)
+if not PC.on then input:SendTouchEvent(id, state, x, y)
+elseif state == 0 or state == 2 then PC.mouse(input, x, y, state == 0) end
+end
 local PathfindingService = game:GetService("PathfindingService")
 local HttpService = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
@@ -1273,7 +1310,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-3" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-18" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -1618,11 +1655,31 @@ for _ = 1, 30 do
 	if fn then fn() break end
 	task.wait(1)
 end]]
+
+local HUB = [[
+local g, job = getgenv and getgenv() or _G, tostring(game.JobId)
+if g.SaimaiBoot == job then return end
+g.SaimaiBoot = job
+while not game:IsLoaded() do task.wait(0.2) end
+for _ = 1, 10 do
+	local ok, done = pcall(function()
+		local saved = game:GetService("HttpService"):JSONDecode(readfile("JustHub_SavedKey.json"))
+		g.JustHubSession = { key = saved.key, t = os.time() }
+		_G.JustHubExpiry = tonumber(saved.expiry) or 0 -- เวลาคีย์ตัวเดียวกับหน้าใส่คีย์
+		local src = game:HttpGet("https://raw.githubusercontent.com/oveearn20/Game/main/GameLoader.lua?t=" .. os.time())
+		return loadstring(src)()
+	end)
+	if ok and done == true then break end
+	task.wait(3)
+end]]
 function Net.arm(again)
 if Net.armed and not again then return true end
 local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
 local has, yes = pcall(function() return isfile("Saimai_Main.lua") end)
-if q and has and yes then Net.armed = pcall(q, CODE) end
+if viaHub then
+local saved, has = pcall(function() return isfile("JustHub_SavedKey.json") end)
+if q and saved and has then Net.armed = pcall(q, HUB) end
+elseif q and has and yes then Net.armed = pcall(q, CODE) end
 return Net.armed == true
 end
 function Net.prompt()
@@ -1689,6 +1746,7 @@ local link = text:match("https://[%w%-%.]+%.pages%.dev") or text:match("https://
 return link and (link:gsub("^https://%x%x%x%x%x%x%x%x%.([%w%-]+%.pages%.dev)$", "https://%1"))
 end
 pcall(function() Net.web = Net.site(readfile("Saimai_Web.txt")) or "" end)
+Net.web = Net.site(genv.SaimaiWebURL or "") or Net.web
 function Net.setWeb(link)
 link = Net.site(link)
 if link and link ~= Net.web then
@@ -1698,6 +1756,7 @@ end
 return link ~= nil
 end
 function Net.push(http, data)
+if viaHub and type(genv.JustHubSession) == "table" then data.key, data.hwid, data.exp = genv.JustHubSession.key, genv.JustHubHWID, genv.JustHubExpiry end
 local ok, res = pcall(http, { Url = Net.web .. "/push?k=" .. "4d22bcb9b8", Method = "POST",
 Headers = { ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(data) })
 local code = ok and type(res) == "table" and tonumber(res.StatusCode) or 0
@@ -1753,7 +1812,7 @@ Kit.glow(Kit.stroke(panel, c.white, 0.2, 1.4), 35)
 local zoom = Kit.make("UIScale", {}, panel)
 local function fit()
 local s = gui.AbsoluteSize
-if s.X > 50 and s.Y > 50 then zoom.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.9, 1.6) end
+if s.X > 50 and s.Y > 50 then zoom.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.9, PC.on and 1 or 1.6) end
 end
 conns[1] = gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 fit()
@@ -1871,13 +1930,13 @@ local at = btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiSer
 local input = game:GetService("VirtualInputManager")
 gui.Enabled = false
 if way == 3 then
-input:SendMouseButtonEvent(at.X, at.Y, 0, true, game, 0)
+PC.mouse(input, at.X, at.Y, true)
 task.wait(0.06)
-input:SendMouseButtonEvent(at.X, at.Y, 0, false, game, 0)
+PC.mouse(input, at.X, at.Y, false)
 else
-input:SendTouchEvent(6, 0, at.X, at.Y)
+PC.touch(input, 6, 0, at.X, at.Y)
 task.wait(0.06)
-input:SendTouchEvent(6, 2, at.X, at.Y)
+PC.touch(input, 6, 2, at.X, at.Y)
 end
 end)
 gui.Enabled = true
@@ -3267,8 +3326,23 @@ setMove(Vector3.zero)
 end
 
 
+
+function STATS.shift(down)
+if (STATS.shiftDown == true) == down then return end
+STATS.shiftDown = down
+game:GetService("VirtualInputManager"):SendKeyEvent(down, Enum.KeyCode.LeftShift, false, game)
+end
+function STATS.pcRun()
+local hum = humanoid()
+if not hum or seated() or os.clock() - (STATS.moveSeen or 0) > 0.6 or not STATS.mayRun()
+or UIS:GetFocusedTextBox() then return STATS.shift(false) end
+if not STATS.shiftDown then return STATS.shift(true) end
+local ok, held = pcall(function() return UIS:IsKeyDown(Enum.KeyCode.LeftShift) end)
+if ok and not held then STATS.shiftDown = false STATS.shift(true) end
+end
 function STATS.walkMode()
 pcall(function()
+if PC.on then return STATS.pcRun() end
 local hum, ch = humanoid(), lp.Character
 if not hum or seated() then return end
 if os.clock() - (STATS.moveSeen or 0) > 0.6 then return end
@@ -3293,13 +3367,13 @@ local at = STATS.point and STATS.point(btn)
 or (btn.AbsolutePosition + btn.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset())
 local restore = STATS.uncover and STATS.uncover(btn) or function() end
 if fails % 3 == 2 then
-input:SendMouseButtonEvent(at.X, at.Y, 0, true, game, 0)
+PC.mouse(input, at.X, at.Y, true)
 task.wait(0.08)
-input:SendMouseButtonEvent(at.X, at.Y, 0, false, game, 0)
+PC.mouse(input, at.X, at.Y, false)
 else
-input:SendTouchEvent(8, 0, at.X, at.Y)
+PC.touch(input, 8, 0, at.X, at.Y)
 task.wait(0.08)
-input:SendTouchEvent(8, 2, at.X, at.Y)
+PC.touch(input, 8, 2, at.X, at.Y)
 end
 restore()
 task.wait(0.4)
@@ -4239,9 +4313,9 @@ end
 local function vim() return game:GetService("VirtualInputManager") end
 local tapFix = Vector2.zero
 local function touchAt(p)
-vim():SendTouchEvent(7, 0, p.X, p.Y)
+PC.touch(vim(), 7, 0, p.X, p.Y)
 task.wait(0.03)
-vim():SendTouchEvent(7, 2, p.X, p.Y)
+PC.touch(vim(), 7, 2, p.X, p.Y)
 end
 
 local TAP_FILE = "Saimai_Taps.json"
@@ -4334,9 +4408,9 @@ end
 end,
 function(btn)
 local p = screenPoint(btn)
-vim():SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+PC.mouse(vim(), p.X, p.Y, true)
 task.wait(0.03)
-vim():SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+PC.mouse(vim(), p.X, p.Y, false)
 end,
 function(btn) firesignal(btn.Activated) end,
 function(btn) firesignal(btn.MouseButton1Click) end,
@@ -5909,11 +5983,11 @@ end
 local function fit()
 local s = gui.AbsoluteSize
 if s.X < 50 or s.Y < 50 then return end
-local base = math.clamp(math.min(s.X * 0.96 / W, s.Y * 0.86 / H), 0.55, 1.9)
+local base = math.clamp(math.min(s.X * 0.96 / W, s.Y * 0.86 / H), 0.55, PC.on and 1 or 1.9)
 zoom = math.min(base * (SIZES[CFG.size] or 1), s.X * 0.99 / W, s.Y * 0.97 / H)
 scale.Scale = zoom
-pillScale.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.85, 1.6)
-boardScale.Scale = math.clamp(math.min(s.X / 470, s.Y / 300), 0.6, 2.4)
+pillScale.Scale = math.clamp(math.min(s.X, s.Y) / 390, 0.85, PC.on and 1 or 1.6)
+boardScale.Scale = math.clamp(math.min(s.X / 470, s.Y / 300), 0.6, PC.on and 1.2 or 2.4)
 Kit.keep(shell, W * zoom, H * zoom)
 Kit.keep(pill, 152 * pillScale.Scale, 44 * pillScale.Scale)
 end
@@ -6355,7 +6429,7 @@ add("ขายปลา", RS:FindFirstChild("SaimaiFarmSell") ~= nil, nil)
 add("ตู้ซื้อ", remoteAt("SaimaiVending", "Request") ~= nil and remoteAt("SaimaiVending", "Open") ~= nil, nil)
 add("โรงรถ", RS:FindFirstChild("VehicleGarageAction") ~= nil or nil, not RS:FindFirstChild("VehicleGarageAction") and "ใช้ปุ่ม E ที่จุดเบิกแทน" or nil)
 local pad = lp.PlayerGui:FindFirstChild("SaimaiMobileControlsGui")
-add("ปุ่มวิ่ง", pad ~= nil and pad:FindFirstChild("MBtn_sprint", true) ~= nil or nil, not pad and "ไม่เจอ จะเดินปกติแทน" or nil)
+add("ปุ่มวิ่ง", PC.on or pad ~= nil and pad:FindFirstChild("MBtn_sprint", true) ~= nil or nil, PC.on and "คอม: ใช้ปุ่ม Shift" or not pad and "ไม่เจอ จะเดินปกติแทน" or nil)
 add("อาหาร", bag("Water") + bag("Food") > 0 or nil, bag("Water") + bag("Food") == 0 and "ไม่มีของกิน จะซื้อรอบหน้า" or nil)
 STATS.checks = out
 local bad = {}
@@ -6633,7 +6707,7 @@ end)
 
 ;(function()
 local FILE = "Saimai_Webhook.txt"
-local url = "" -- ใส่ลิงก์เองในหน้าตั้งค่า (เก็บในเครื่องเท่านั้น)
+local url = ""
 pcall(function()
 local saved = readfile(FILE)
 if saved ~= "" then url = saved end
@@ -7025,9 +7099,9 @@ for _, o in ipairs(ui and ui:GetDescendants() or {}) do
 if o:IsA("TextLabel") and o.Text == "BACK HOSPITAL" then
 local at = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
 local restore = STATS.uncover(o)
-input:SendTouchEvent(9, 0, at.X, at.Y)
+PC.touch(input, 9, 0, at.X, at.Y)
 task.wait(0.08)
-input:SendTouchEvent(9, 2, at.X, at.Y)
+PC.touch(input, 9, 2, at.X, at.Y)
 restore()
 return
 end
@@ -7045,12 +7119,13 @@ since = since or os.clock()
 local left = 182 - (os.clock() - since)
 pcall(function()
 local r = tonumber(lp:GetAttribute("SaimaiDeathDeadline")) - workspace:GetServerTimeNow()
-if r > -600 and r < 600 then left = r + 2 end
+if r > -600 and r < 600 then left = r + 0.15 end
 end)
+Guard.nearRespawn = left < 6
 if left > 0 then
 Guard.deadText = ("ตายอยู่ อีก %d วิจะกดเกิด"):format(math.ceil(left))
 elseif (Farm.on or Guard.restarting or CFG.auto) and os.clock() >= nextTry then
-tries, nextTry = tries + 1, os.clock() + 5
+tries, nextTry = tries + 1, os.clock() + (tries < 3 and 1 or 5)
 Guard.deadText = "กดเกิดใหม่ ครั้งที่ " .. tries
 pcall(press, tries)
 end
@@ -7058,7 +7133,7 @@ setStatus(Guard.deadText or "ตายอยู่")
 else
 since, tries, nextTry, Guard.deadText = nil, 0, 0, nil
 end
-task.wait(1)
+task.wait(since and os.clock() - since > 1 and Guard.nearRespawn and 0.1 or 1)
 end
 end)
 end
@@ -7066,7 +7141,8 @@ end
 task.spawn(function()
 while not Guard.dead do
 pcall(function()
-if healthy() and not STATS.weAnchored and not STATS.quiz() then STATS.bounded(3, STATS.walkMode) end
+if healthy() and not STATS.weAnchored and not STATS.quiz() then STATS.bounded(3, STATS.walkMode)
+else STATS.shift(false) end
 end)
 task.wait(0.25)
 end
@@ -7077,6 +7153,7 @@ Guard.dead, Guard.restarting, Farm.on = true, false, false
 STATS.guardId = 0
 if Farm.thread then pcall(task.cancel, Farm.thread) end
 pcall(STATS.release)
+pcall(STATS.shift, false)
 pcall(function() RunService:Set3dRenderingEnabled(true) end)
 pcall(function() setfpscap(60) end)
 stopAll()
@@ -7129,35 +7206,88 @@ if exp == nil then return end
 local host
 pcall(function() host = gethui and gethui() end)
 if not host then pcall(function() host = game:GetService("CoreGui") end) end
+local rgb = Color3.fromRGB
+local function new(class, props, parent)
+local o = Instance.new(class)
+for k, v in pairs(props) do o[k] = v end
+o.Parent = parent
+return o
+end
 local function make(parent)
 local old = parent:FindFirstChild("SaimaiKeyTime")
 if old then old:Destroy() end
-local gui = Instance.new("ScreenGui")
-gui.Name, gui.ResetOnSpawn, gui.DisplayOrder, gui.IgnoreGuiInset = "SaimaiKeyTime", false, 999999, true
-local label = Instance.new("TextLabel")
-label.AnchorPoint, label.Position, label.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 4), UDim2.fromOffset(230, 22)
-label.BackgroundColor3, label.BackgroundTransparency = Color3.fromRGB(15, 18, 24), 0.25
-label.TextColor3, label.Font, label.TextSize = Color3.new(1, 1, 1), Enum.Font.GothamMedium, 13
-label.Parent = gui
-Instance.new("UICorner").Parent = label
-gui.Parent = parent
-return gui, label
+local gui = new("ScreenGui", { Name = "SaimaiKeyTime", ResetOnSpawn = false, DisplayOrder = 999999, IgnoreGuiInset = true }, nil)
+local card = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6),
+Size = UDim2.fromOffset(178, 54), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0, Active = true }, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 14) }, card)
+new("UIGradient", { Rotation = 60, Color = ColorSequence.new(rgb(30, 34, 52), rgb(13, 15, 24)) }, card)
+local ui = { card = card }
+ui.edge = new("UIStroke", { Thickness = 1.5, Color = rgb(255, 255, 255), Transparency = 0.1 }, card)
+ui.shine = new("UIGradient", {}, ui.edge)
+ui.badge = new("Frame", { Position = UDim2.fromOffset(9, 9), Size = UDim2.fromOffset(36, 36), BackgroundTransparency = 0.82,
+BorderSizePixel = 0 }, card)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, ui.badge)
+ui.ring = new("UIStroke", { Thickness = 1.5, Transparency = 0.35 }, ui.badge)
+
+ui.short = new("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromOffset(18, 19), Size = UDim2.fromOffset(2, 9),
+BorderSizePixel = 0 }, ui.badge)
+ui.long = new("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(17, 18), Size = UDim2.fromOffset(10, 2),
+BorderSizePixel = 0 }, ui.badge)
+local function line(y, h, size, font, color)
+return new("TextLabel", { Position = UDim2.fromOffset(54, y), Size = UDim2.fromOffset(116, h), BackgroundTransparency = 1,
+Font = font, TextSize = size, TextColor3 = color, TextXAlignment = Enum.TextXAlignment.Left, Text = "" }, card)
 end
-local ok, gui, label = pcall(make, host)
-if not ok then ok, gui, label = pcall(make, game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")) end
+ui.title = line(6, 12, 10, Enum.Font.GothamBold, rgb(140, 148, 175))
+ui.time = line(18, 20, 18, Enum.Font.GothamBlack, rgb(255, 255, 255))
+ui.sub = line(38, 11, 10, Enum.Font.GothamMedium, rgb(140, 148, 175))
+ui.title.Text = "JUST HUB"
+
+local from, start
+card.InputBegan:Connect(function(i)
+if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+from, start = i.Position, card.Position
+i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End then from = nil end end)
+end
+end)
+card.InputChanged:Connect(function(i)
+if from and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
+local d = i.Position - from
+card.Position = UDim2.new(start.X.Scale, start.X.Offset + d.X, start.Y.Scale, start.Y.Offset + d.Y)
+end
+end)
+gui.Parent = parent
+return gui, ui
+end
+local ok, gui, ui = pcall(make, host)
+if not ok then ok, gui, ui = pcall(make, game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")) end
 if not ok then return end
+local tint
+local function paint(color)
+if color == tint then return end
+tint = color
+ui.badge.BackgroundColor3, ui.ring.Color, ui.short.BackgroundColor3, ui.long.BackgroundColor3 = color, color, color, color
+ui.sub.TextColor3 = color
+ui.shine.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, color), ColorSequenceKeypoint.new(0.5, rgb(52, 58, 86)),
+ColorSequenceKeypoint.new(1, color) })
+end
 while env.SaimaiGen == mine and gui.Parent do
+local newer = tonumber(_G.JustHubExpiry)
+if newer and exp > 0 and newer > exp then exp = newer end
 local left = exp > 0 and math.floor(exp - os.time()) or nil
 if not left then
-label.Text = "คีย์: ไม่มีวันหมดอายุ (LIFETIME)"
+paint(rgb(110, 200, 255))
+ui.time.Text, ui.sub.Text = "LIFETIME", "ไม่มีวันหมดอายุ"
 elseif left <= 0 then
-label.Text, label.TextColor3 = "คีย์หมดอายุแล้ว", Color3.fromRGB(255, 110, 110)
+paint(rgb(255, 95, 110))
+ui.time.Text, ui.sub.Text = "หมดอายุ", "กรุณาต่ออายุคีย์"
 else
+paint(left < 3600 and rgb(255, 95, 110) or left < 86400 and rgb(255, 196, 80) or rgb(90, 230, 160))
 local d = math.floor(left / 86400)
-label.Text = ("คีย์เหลือ %s%02d:%02d:%02d"):format(d > 0 and (d .. " วัน ") or "",
-math.floor(left % 86400 / 3600), math.floor(left % 3600 / 60), left % 60)
-label.TextColor3 = left < 3600 and Color3.fromRGB(255, 200, 90) or Color3.new(1, 1, 1)
+local clock = ("%02d:%02d:%02d"):format(math.floor(left % 86400 / 3600), math.floor(left % 3600 / 60), left % 60)
+ui.time.Text = d > 0 and (d .. " วัน " .. clock:sub(1, 5)) or clock
+ui.sub.Text = left < 3600 and "ใกล้หมดแล้ว" or "เวลาคีย์คงเหลือ"
 end
+ui.shine.Rotation = (ui.shine.Rotation + 45) % 360
 
 local other
 pcall(function()
@@ -7166,6 +7296,16 @@ local f = c and c:FindFirstChildWhichIsA("Frame")
 other = f ~= nil and c.Enabled and f.Visible
 end)
 gui.Enabled = not other
+
+if viaHub and left and left <= 0 then
+gui.Enabled = true
+ui.sub.Text = "ปิดสคริปต์แล้ว ต่ออายุคีย์"
+if UI.alert then task.spawn(pcall, UI.alert, "⛔ คีย์หมดอายุ ปิดสคริปต์แล้ว") end
+if env.SaimaiStop then pcall(env.SaimaiStop) end
+env.SaimaiGen = env.SaimaiGen + 1
+task.wait(10)
+break
+end
 task.wait(1)
 end
 gui:Destroy()
@@ -7449,6 +7589,7 @@ local function saveExpiry(result, session_)
     end
 end
 
+local KeyLib -- ไว้ถาม HWID ที่ใช้ตรวจคีย์ ส่งให้เว็บสถานะ
 local function keyValid(key)
     if not REQUIRE_KEY then return true end
     if not key or key == "" then return false end
@@ -7457,12 +7598,21 @@ local function keyValid(key)
         local src = httpGet("https://secure.pandauth.com/pv4/lib")
         if not src then error("no pusl") end
         local pusl = LS(src)()
+        KeyLib = pusl
         pcall(function() pusl.configure({ serviceId = SERVICE_ID }) end)
         return pusl.validate(key)
     end)
     if ok and result and result.success then
         _G.JustHubVerified = key
         saveExpiry(result, session)
+        local shared = (getgenv and getgenv()) or _G
+        pcall(function()
+            local h = KeyLib and KeyLib.hwid
+            if type(h) == "function" then h = h() end
+            if type(h) ~= "string" or h == "" then h = gethwid and gethwid() end
+            shared.JustHubHWID = h
+        end)
+        if tonumber(result.expiresAtUnix) and not tonumber(_G.JustHubExpiry) then shared.JustHubExpiry = tonumber(result.expiresAtUnix) end
         return true
     end
     return false
