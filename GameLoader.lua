@@ -17,7 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 29/12-19 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-20 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1310,7 +1310,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-19" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-20" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -4560,6 +4560,10 @@ local report = { "open_pad " .. best.Parent:GetFullName() }
 local pg = lp:FindFirstChild("PlayerGui")
 local function spawnButton()
 local b = guiAt({ pad.menu, "Background", "HeroStage", "DetailsArea", "BottomRow", "SpawnActionBtn" })
+if not shownGui(b) then
+local root = pg and pg:FindFirstChild(pad.menu)
+b = root and root:FindFirstChild("SpawnActionBtn", true)
+end
 return shownGui(b) and b or nil
 end
 local function menuOpen() return spawnButton() ~= nil end
@@ -4567,8 +4571,8 @@ local function menuOpen() return spawnButton() ~= nil end
 if not fresh() then
 setStatus("เปิดเมนู" .. pad.label .. "...")
 
-remote:FireServer("open_pad", best)
-waitFor(menuOpen, 3, alive)
+if not menuOpen() then remote:FireServer("open_pad", best) end
+waitFor(menuOpen, 5, alive)
 if not menuOpen() then
 local openBtn = guiAt({ "SaimaiGarageTouch", "OpenGarage" })
 setStatus("เปิดเมนู" .. pad.label .. " วิธีที่ 2 แตะปุ่ม...")
@@ -4580,18 +4584,28 @@ pressPrompt(best, menuOpen, alive)
 end
 
 carLocked = false
+if menuOpen() then
+
+local last, still = nil, 0
+for _ = 1, 30 do
+local b = spawnButton()
+local at = b and b.AbsolutePosition
+still = (at and last and (at - last).Magnitude < 1) and still + 1 or 0
+last = at
+if still >= 4 or not alive() then break end
+task.wait(0.15)
+end
+task.wait(1)
+for round = 1, 3 do
 local button = spawnButton()
-if button then
-setStatus(kind == "pound" and "กดพาวรถกลับ..." or "กดปุ่มเบิกรถ...")
-pressGui(button, fresh, alive, true)
-waitFor(fresh, 4, alive)
+if fresh() or not button or not alive() then break end
+setStatus(("%s ครั้งที่ %d/3 รอรถ..."):format(kind == "pound" and "กดพาวรถกลับ" or "กดเบิกรถ", round))
+pressGui(button, fresh, alive, round == 1)
+waitFor(fresh, 8, alive)
+end
 else
 report[#report + 1] = "ไม่เจอปุ่ม SpawnActionBtn"
 end
-end
-if not fresh() and spawnButton() then
-pressGui(spawnButton(), fresh, alive)
-waitFor(fresh, 2, alive)
 end
 
 
@@ -4620,7 +4634,7 @@ setStatus(kind == "pound" and "พาวรถไม่ติด จะลอง
 local close = pg and pg:FindFirstChild(pad.menu)
 close = close and close:FindFirstChild("EscCloseBtn", true)
 if close and menuOpen() then pressGui(close, function() return not menuOpen() end, alive) end
-task.wait(1)
+task.wait(4)
 return false
 end
 waitFor(driverSeated, 2, alive)
