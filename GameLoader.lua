@@ -17,7 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 29/12-20 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-21 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1310,7 +1310,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-20" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-21" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -3657,10 +3657,10 @@ rp.RespectCanCollide = true
 local hit = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -9, 0), rp)
 return hit and hit.Material ~= Enum.Material.Water and hit.Position.Y or nil
 end
-local function taken(pos)
+local function taken(pos, radius)
 for _, pl in ipairs(Players:GetPlayers()) do
 local other = pl ~= lp and pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
-if other and (other.Position - pos).Magnitude < 5 then return true end
+if other and (other.Position - pos).Magnitude < (radius or 5) then return true end
 end
 return false
 end
@@ -3678,8 +3678,52 @@ if hit and (hit.Material == Enum.Material.Water or name:find("water") or name:fi
 end
 return false
 end
+
+local SPOTS = {
+{ 7260.74, -72.82, -0.141, 0.990 },
+{ 7273.41, -65.93, -0.210, 0.978 },
+{ 7269.71, -67.73, -0.422, 0.907 },
+{ 7281.24, -61.57, 0.104, 0.995 },
+{ 7286.99, -57.60, 0.608, 0.794 },
+{ 7284.41, -59.43, -0.617, 0.787 },
+{ 7291.83, -62.69, 0.912, -0.411 },
+{ 7314.61, -104.37, 0.917, 0.398 },
+{ 7312.65, -97.83, 0.248, 0.969 },
+{ 7307.72, -91.17, 0.447, 0.895 },
+{ 7302.85, -81.82, -0.037, 0.999 },
+{ 7297.60, -72.00, -0.164, 0.986 } }
+local cur, used = nil, {}
+local function spotPos(i) return Vector3.new(SPOTS[i][1], 636.72, SPOTS[i][2]) end
+local function choose()
+for _ = 1, 2 do
+local pick, best = nil, math.huge
+for k = 0, #SPOTS - 1 do
+local i = (lp.UserId + k) % #SPOTS + 1
+if not used[i] and not taken(spotPos(i), 3) then
+if not cur then return i end
+local d = (spotPos(i) - spotPos(cur)).Magnitude
+if d < best then pick, best = i, d end
+end
+end
+if pick then return pick end
+table.clear(used)
+end
+return nil
+end
+local function useSpot()
+faceDir = Vector3.new(SPOTS[cur][3], 0, SPOTS[cur][4]).Unit
+waterDir = faceDir
+STATS.fishBase = spotPos(cur)
+STAND_POS = STATS.here or spotPos(cur)
+end
 function nextSpot()
 STATS.here = nil
+if cur then
+if (Fish.dry or 0) <= 1 then table.clear(used) end
+used[cur] = true
+cur = choose() or cur
+return true
+end
 if not waterDir then return false end
 if (Fish.dry or 0) <= 1 then table.clear(tried) end
 local side = Vector3.new(-waterDir.Z, 0, waterDir.X)
@@ -3708,6 +3752,9 @@ end
 return false
 end
 function applyNear()
+if STATS.here and taken(STATS.here, 3) then STATS.here = nil end
+if not cur or (not STATS.here and taken(spotPos(cur), 3)) then cur = choose() end
+if cur then return useSpot() end
 local point
 pcall(function()
 local d = HttpService:JSONDecode(readfile("Saimai_Warp.json"))
