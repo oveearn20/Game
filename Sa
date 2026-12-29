@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 29/12-35 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-36 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1290,7 +1290,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-35" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-36" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -6285,8 +6285,8 @@ saveCfg()
 end)
 do
 local f = row(44)
-text(f, "ย้ายห้องทุก 1 ชั่วโมง + หลุดแล้วเข้าใหม่เอง", 12, 6, PW - 24, 16, 13, { Font = BOLD })
-View.moveNote = text(f, "กำลังนับเวลา", 12, 23, PW - 24, 14, 12, { TextColor3 = c.dim })
+text(f, "หลุดแล้วเข้าใหม่เอง", 12, 6, PW - 24, 16, 13, { Font = BOLD })
+View.moveNote = text(f, "กำลังเช็ก", 12, 23, PW - 24, 14, 12, { TextColor3 = c.dim })
 end
 do
 local f = row(44)
@@ -7065,37 +7065,6 @@ Net.moveRoom()
 end
 
 
-function STATS.roomTimer()
-local HOUR, FILE = 3600, "Saimai_Stay.json"
-local now, job = os.time(), tostring(game.JobId)
-if not STATS.roomAt then
-pcall(function()
-local d = HttpService:JSONDecode(readfile(FILE))
-if d.job == job and tonumber(d.at) and d.at <= now then STATS.roomAt = d.at end
-end)
-if not STATS.roomAt then
-STATS.roomAt = now
-pcall(function() writefile(FILE, HttpService:JSONEncode({ job = job, at = now })) end)
-end
-end
-local due = math.max(STATS.roomAt + HOUR, STATS.moveAgain or 0)
-if not Net.boots() then return "กดปุ่มเปลี่ยนห้อง 1 ครั้งก่อน ถึงจะเริ่มใช้" end
-if now < due then
-return ("อีก %d นาที (ราว %s น.)"):format(math.ceil((due - now) / 60), os.date("!%H:%M", due + 25200))
-end
-if not CFG.auto or Net.leaving then return "ครบแล้ว จะย้ายตอนฟาร์มอยู่" end
-if STATS.moving() then return "รอโอนเงินเสร็จก่อน" end
-
-local calm = healthy() and not STATS.quiz()
-if not (calm and ((atSpot(4) and Fish.on and not myCar()) or now - due > 1200)) then return "ครบแล้ว รอให้ถึงจุดตกปลาก่อน" end
-STATS.moveAgain = now + 600
-setStatus("ครบ 1 ชั่วโมง กำลังย้ายห้อง...")
-View.log("ครบ 1 ชั่วโมง ย้ายห้อง", "act")
-Net.moveRoom()
-return "กำลังย้ายห้อง"
-end
-
-
 local function refreshState()
 local label, mood, head = "หยุดอยู่", "off", "พร้อมเริ่มงาน"
 local quiet = os.clock() - Guard.at
@@ -7164,8 +7133,7 @@ end
 end)
 task.spawn(function()
 while View.gui.Parent do
-local ok, note = pcall(STATS.roomTimer)
-if View.moveNote then View.moveNote.Text = ok and note or "ตัวจับเวลาพลาด: " .. tostring(note):sub(1, 60) end
+if View.moveNote then View.moveNote.Text = Net.boots() and "ย้ายเองเฉพาะตอนค้าง 10 นาที หรือเจอคนในรายชื่อ" or "จะย้ายหนีคนในรายชื่อได้ ต้องกดเปลี่ยนห้องก่อน 1 ครั้ง" end
 task.wait(5)
 end
 end)
