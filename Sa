@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 29/12-33 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 29/12-35 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1290,7 +1290,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-33" }
+local Kit = { conns = {}, tints = {}, VERSION = "29/12-35" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -1642,12 +1642,20 @@ local has, yes = pcall(function() return isfile("Saimai_Main.lua") end)
 if q and has and yes then Net.armed = pcall(q, CODE) end
 return Net.armed == true
 end
+function Net.box()
+local found
+pcall(function()
+for _, b in ipairs(game:GetService("CoreGui").RobloxPromptGui.promptOverlay:GetChildren()) do
+if b.Name == "ErrorPrompt" and b.Visible then found = b end
+end
+end)
+return found
+end
 function Net.prompt()
 local text = ""
 pcall(function()
-local overlay = game:GetService("CoreGui").RobloxPromptGui.promptOverlay
-local box = overlay:FindFirstChild("ErrorPrompt")
-for _, d in ipairs(box and box.Visible and box:GetDescendants() or {}) do
+local box = Net.box()
+for _, d in ipairs(box and box:GetDescendants() or {}) do
 if d:IsA("TextLabel") then text = text .. d.Text .. " " end
 end
 end)
@@ -1723,19 +1731,21 @@ local ok, v = pcall(readfile, "Saimai_AutoOK.txt")
 return ok and v == "1"
 end
 function Net.online()
-local done, ok = false, false
+local ok, left = false, 2
+for _, url in ipairs({ "https://www.gstatic.com/generate_204", "https://www.roblox.com/robots.txt" }) do
 task.spawn(function()
-ok = pcall(function() return game:HttpGet("https://www.gstatic.com/generate_204") end)
-done = true
+local good, err = pcall(function() return game:HttpGet(url) end)
+if good or tostring(err):find("HTTP %d%d%d") then ok = true end
+left = left - 1
 end)
+end
 local t = os.clock()
-while not done and os.clock() - t < 8 do task.wait(0.2) end
-return done and ok
+while not ok and left > 0 and os.clock() - t < 8 do task.wait(0.2) end
+return ok
 end
 
 
 function Net.kickRest(code)
-if code == 273 or code == 264 then return 180, "ไอดีนี้ถูกเปิดที่เครื่องอื่น" end
 local list, now = {}, os.time()
 pcall(function()
 for _, t in ipairs(HttpService:JSONDecode(readfile("Saimai_Kicks.json"))) do
@@ -1744,7 +1754,7 @@ end
 end)
 list[#list + 1] = now
 pcall(function() writefile("Saimai_Kicks.json", HttpService:JSONEncode(list)) end)
-if #list > 5 then return 120, "โดนเตะถี่ " .. #list .. " ครั้งใน 10 นาที" end
+if #list > 5 then return 120, (code == 273 or code == 264 or code == 276) and "ไอดีนี้เปิดอยู่ที่เครื่องอื่นด้วย" or "โดนเตะถี่ " .. #list .. " ครั้งใน 10 นาที" end
 return 0
 end
 function Net.goLobby(tell, hold, why)
@@ -1758,14 +1768,15 @@ task.wait(1)
 end
 local rest, try, since = 25, 0, os.clock()
 while Net.leaving do
-while not Net.online() and os.clock() - since < 600 do
+while not Net.online() and os.clock() - since < 90 do
 pcall(tell, "เน็ตหลุด รอเน็ตกลับมาแล้วจะเข้าเกมใหม่เอง")
 task.wait(5)
 end
 since, try = os.clock(), try + 1
 Net.arm(try % 3 == 0)
 pcall(tell, ("หลุดจากเซิร์ฟ กำลังเข้าเกมใหม่เอง ครั้งที่ %d"):format(try))
-Net.hop(try % 4 == 0)
+
+Net.hop(try % (game.PlaceId == Net.lobby and 2 or 4) == 0)
 task.wait(rest)
 rest = math.min(rest + 20, 120)
 end
@@ -2261,6 +2272,10 @@ gui:Destroy()
 end
 Kit.button(panel, "ปิด", 188, 96, 82, 28, "danger", genv.JoinRoomStop)
 
+local function back(t)
+say(t)
+pcall(function() writefile("JoinRoom.txt", table.concat(log, "\n")) end)
+end
 task.spawn(function()
 while gui.Parent do
 local kind, _, code = Net.kind()
@@ -2269,12 +2284,14 @@ Net.clear()
 elseif kind == "lost" and not Net.leaving then
 run = run + 1
 title.Text = "เน็ตหลุด กำลังกลับ"
-Net.goLobby(say)
+local hold, why = 0, nil
+if code == 276 then hold, why = Net.kickRest(code) end
+Net.goLobby(back, hold, why)
 elseif kind == "kicked" and not Net.leaving then
 run = run + 1
 mark(false)
 title.Text = "โดนออก กำลังกลับ"
-Net.goLobby(say, Net.kickRest(code))
+Net.goLobby(back, Net.kickRest(code))
 end
 task.wait(1)
 end
@@ -6999,7 +7016,9 @@ Net.clear()
 elseif kind == "lost" and not Net.leaving then
 stopAll("หลุดจากเซิร์ฟ (" .. tostring(code) .. ") กำลังกลับล็อบบี้")
 if UI.alert then task.spawn(pcall, UI.alert, "⚠️ หลุดจากเซิร์ฟ (" .. tostring(code) .. ") กำลังกลับล็อบบี้หาห้องใหม่เอง") end
-Net.goLobby(setStatus)
+local hold, why = 0, nil
+if code == 276 then hold, why = Net.kickRest(code) end
+Net.goLobby(setStatus, hold, why)
 elseif kind == "kicked" and not Net.leaving then
 if CFG.quick then
 CFG.quick = false
