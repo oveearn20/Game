@@ -17,8 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 29/12-36 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
--- เก็บตัวเองไว้เป็น Saimai_Main.lua เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
+-- Saimai Tide รุ่น 30/12-40 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 local SRC = [==[
 
 
@@ -26,6 +25,521 @@ local genv = (getgenv and getgenv()) or _G
 genv.SaimaiGen = (genv.SaimaiGen or 0) + 1
 local gen = genv.SaimaiGen
 local viaHub = type(genv.JustHubSession) == "table"
+genv.SaimaiMainAt, genv.SaimaiMainGame = os.clock(), game
+
+local Boot
+do
+local GUARD = [=[local SELF, HOW = ...
+HOW = HOW or "queue"
+local g = (getgenv and getgenv()) or _G
+local LOBBY, FARM, V = 94073499984480, 92008398898600, 37
+local LOADER = "https://raw.githubusercontent.com/oveearn20/Game/main/GameLoader.lua"
+local clock = os.clock
+local old = g.SaimaiGuard
+if type(old) == "table" then
+if old.game == game and old.mode == MODE and old.v == V and old.on and clock() - old.beat < 60 then
+if HOW == "auto" then old.auto = true end
+return old
+end
+old.on = false
+end
+local S = { v = V, mode = MODE, game = game, on = true, beat = clock(), last = clock(), born = clock(), how = HOW, auto = HOW == "auto", log = {}, says = "", tries = 0 }
+g.SaimaiGuard = S
+if type(old) == "table" and old.game == game then
+for _, k in ipairs({ "up", "pulse", "main", "onLost", "onTell", "sent" }) do S[k] = old[k] end
+for k in pairs(old) do old[k] = nil end
+old.on = false
+setmetatable(old, { __index = S, __newindex = S })
+end
+local function svc(name)
+local ok, s = pcall(function() return game:GetService(name) end)
+return ok and s or nil
+end
+local function me()
+local p = svc("Players")
+return p and p.LocalPlayer
+end
+local function read(name)
+local ok, v = pcall(function() return readfile(name) end)
+return ok and type(v) == "string" and v or nil
+end
+local function write(name, v) return (pcall(function() writefile(name, v) end)) end
+local function decode(s)
+local ok, v = pcall(function() return game:GetService("HttpService"):JSONDecode(s) end)
+return ok and type(v) == "table" and v or nil
+end
+local function encode(t)
+local ok, v = pcall(function() return game:GetService("HttpService"):JSONEncode(t) end)
+return ok and v or "{}"
+end
+local function uid()
+local p = me()
+return p and tostring(p.UserId) or "0"
+end
+local function short(t, n)
+t = tostring(t):gsub("%s+", " ")
+local ok, at = pcall(utf8.offset, t, (n or 90) + 1)
+return ok and at and t:sub(1, at - 1) .. "…" or t
+end
+function S.note(t)
+S.log[#S.log + 1] = os.date("%d/%m %H:%M:%S ") .. short(t, 200)
+S.dirty = true
+end
+local merged
+local function flush()
+if not S.dirty then return end
+local id = uid()
+local file = "Saimai_Rejoin_" .. id .. ".txt"
+if merged ~= id then
+merged = id
+local all = {}
+for line in (read(file) or ""):gmatch("[^\n]+") do all[#all + 1] = line end
+local lost = id ~= "0" and read("Saimai_Rejoin_0.txt") or ""
+if lost ~= "" then
+for line in lost:gmatch("[^\n]+") do all[#all + 1] = line end
+write("Saimai_Rejoin_0.txt", "")
+end
+for _, line in ipairs(S.log) do all[#all + 1] = line end
+S.log = all
+end
+while #S.log > 80 do table.remove(S.log, 1) end
+S.dirty = false
+write(file, table.concat(S.log, "\n"))
+end
+S.flush = flush
+local BOOT = MODE == "hub" and "JustHub_Boot" or "Saimai_Boot"
+local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+function S.arm(again)
+if S.armed and not again then return true end
+local code
+if read(BOOT .. ".lua") == SELF or read(BOOT .. "2.lua") == SELF then
+code = [[
+task.spawn(function()
+	for _ = 1, 60 do
+		for _, n in ipairs({ "@.lua", "@2.lua" }) do
+			local ok, s = pcall(readfile, n)
+			local f = ok and type(s) == "string" and s:sub(-5) == "--END" and loadstring(s)
+			if f then return f(s, "queue") end
+		end
+		task.wait(1)
+	end
+end)]]
+code = code:gsub("@", BOOT)
+else code = ("do local s = %q\ntask.spawn(function() loadstring(s)(s, \"queue\") end) end"):format(SELF) end
+S.armed = queue ~= nil and pcall(queue, code)
+return S.armed
+end
+S.arm()
+local function linked()
+local ok, r = pcall(function()
+local n = game:GetService("NetworkClient")
+return n:FindFirstChildOfClass("ClientReplicator") or n:FindFirstChild("ClientReplicator")
+end)
+if not ok then return nil end
+if r then S.met = true return true end
+if S.met then return false end
+return nil
+end
+local function box()
+local found, text = nil, ""
+pcall(function()
+local gui = game:GetService("CoreGui"):FindFirstChild("RobloxPromptGui")
+local over = gui:FindFirstChild("promptOverlay") or gui
+for _, b in ipairs(over:GetChildren()) do
+if b.Name == "ErrorPrompt" and b.Visible then found = b end
+end
+for _, d in ipairs(found and found:GetDescendants() or {}) do
+if d:IsA("TextLabel") and not d:FindFirstAncestorWhichIsA("GuiButton") then text = text .. d.Text .. " " end
+end
+end)
+return found and text or nil
+end
+local function fault()
+local text, code = box(), nil
+pcall(function() code = tonumber(game:GetService("GuiService"):GetErrorCode().Value) end)
+if code == 0 then code = nil end
+if text then return text, tonumber(text:match("(%d+)%s*%)")) or code, true end
+if not code then return nil end
+pcall(function() text = game:GetService("GuiService"):GetErrorMessage() end)
+return tostring(text or ""), code, false
+end
+function S.clear() pcall(function() game:GetService("GuiService"):ClearError() end) end
+S.linked, S.fault = linked, fault
+local http = (syn and syn.request) or http_request or request
+local function answers(f)
+local ok, r = pcall(f)
+if not ok then return tostring(r):find("HTTP %d%d%d") ~= nil end
+if type(r) == "table" then return r.StatusCode == nil or (tonumber(r.StatusCode) or 0) >= 100 end
+return type(r) == "string" and #r > 0
+end
+function S.online()
+local yes, left = false, 0
+local function go(f)
+left = left + 1
+task.spawn(function()
+if answers(f) then yes = true end
+left = left - 1
+end)
+end
+if http then go(function() return http({ Url = "https://www.gstatic.com/generate_204", Method = "GET" }) end) end
+go(function() return game:HttpGet("https://www.cloudflare.com/cdn-cgi/trace") end)
+go(function() return game:HttpGet("https://www.roblox.com/robots.txt") end)
+go(function() return game:GetService("MarketplaceService"):GetProductInfo(math.random(1000000, 900000000)) end)
+local t = clock()
+while not yes and left > 0 and clock() - t < 8 do task.wait(0.2) end
+if yes and not S.netOK then
+S.netOK = true
+write("Saimai_NetOK.txt", "1")
+end
+return yes
+end
+local function banner(t)
+if not t then
+if S.bar then pcall(function() S.bar.Parent:Destroy() end) end
+S.bar = nil
+return
+end
+if not (S.bar and S.bar.Parent and S.bar.Parent.Parent) then
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset, gui.DisplayOrder = "SaimaiRejoin", false, true, 2147483647
+pcall(function() gui.OnTopOfCoreBlur = true end)
+local l = Instance.new("TextLabel")
+l.AnchorPoint, l.Position, l.Size = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 8), UDim2.fromOffset(340, 36)
+l.BackgroundColor3, l.BackgroundTransparency, l.BorderSizePixel = Color3.fromRGB(14, 20, 38), 0.05, 0
+l.TextColor3, l.TextSize, l.Font, l.TextWrapped = Color3.fromRGB(241, 245, 255), 13, Enum.Font.GothamBold, true
+local r = Instance.new("UICorner")
+r.CornerRadius, r.Parent = UDim.new(0, 12), l
+l.Parent = gui
+if not pcall(function() gui.Parent = game:GetService("CoreGui") end) then
+if not pcall(function() gui.Parent = gethui() end) then gui.Parent = me():FindFirstChild("PlayerGui") end
+end
+S.bar = l
+end
+S.bar.Text = t
+end
+local function tell(t)
+S.says = t
+pcall(banner, t)
+local plain = t:gsub(" · อีก %d+ วิลองใหม่", "")
+local key = plain:gsub("%d+ วิ", "")
+if key ~= S.told and S.onTell then task.spawn(pcall, S.onTell, plain) end
+S.told = key
+end
+local function rest(code, text)
+local file, list, now = "Saimai_Kicks_" .. uid() .. ".json", {}, os.time()
+for _, t in ipairs(decode(read(file) or "") or {}) do
+if tonumber(t) and now >= t and now - t < 600 then list[#list + 1] = t end
+end
+list[#list + 1] = now
+write(file, encode(list))
+local low = tostring(text):lower()
+if low:find("banned", 1, true) or low:find("ถูกแบน", 1, true) or low:find("โดนแบน", 1, true) then return 300, "เกมขึ้นว่าโดนแบน" end
+if #list <= 5 then return 0 end
+local twin = code == 264 or code == 273 or code == 276
+return #list > 10 and 90 or 30, twin and "ไอดีนี้เปิดอยู่ที่เครื่องอื่นด้วย" or "หลุดถี่ " .. #list .. " ครั้งใน 10 นาที"
+end
+local function launch(n, stay)
+pcall(function() (setthreadidentity or setidentity or set_thread_identity or syn.set_thread_identity)(8) end)
+S.refused = nil
+local function open() game:GetService("ExperienceService"):LaunchExperience({ placeId = LOBBY }) end
+local function warp()
+if not stay then S.clear() end
+game:GetService("TeleportService"):Teleport(LOBBY, me())
+end
+local a, b = { open, "เปิดเกมใหม่" }, { warp, "วาปเข้าล็อบบี้" }
+if game.PlaceId == LOBBY and n % 2 == 1 or game.PlaceId ~= LOBBY and n % 4 == 0 and not stay then a, b = b, a end
+for _, way in ipairs({ a, b }) do
+local ok, err = pcall(way[1])
+if ok then return way[2] end
+S.note("สั่ง" .. way[2] .. "ไม่ได้: " .. short(err))
+end
+return "สั่งไม่ได้เลย"
+end
+pcall(function()
+game:GetService("TeleportService").TeleportInitFailed:Connect(function(who, result, msg)
+if who == nil or who == me() then S.refused = tostring(result) .. " " .. tostring(msg) end
+end)
+end)
+local function round()
+local from, down = clock(), false
+while S.on and S.leaving and not S.online() do
+if not down then S.note("เน็ตหลุด รอเน็ต") end
+down = true
+tell("เน็ตหลุด รอเน็ตกลับมาแล้วจะเข้าเกมเอง")
+if not (S.netOK or read("Saimai_NetOK.txt") == "1") and clock() - from > 45 then break end
+task.wait(3)
+end
+if down then
+S.note(("เน็ตกลับมาแล้ว หายไป %d วิ"):format(clock() - from))
+task.wait(2)
+end
+while S.on and S.leaving and clock() - (S.sent or -99) < 25 do task.wait(0.5) end
+if not (S.on and S.leaving) then return end
+S.tries = S.tries + 1
+local stay = S.soft and linked() ~= false
+if stay and S.tries > 3 then
+S.leaving, S.soft = false, false
+S.note("ย้ายไม่สำเร็จ อยู่ห้องเดิมต่อ")
+return banner(nil)
+end
+if game.PlaceId == 0 and S.tries > 8 then
+S.on, S.leaving = false, false
+return banner(nil)
+end
+write("Saimai_Going.txt", os.time() .. " " .. (S.loads or 0))
+S.arm(true)
+S.note("ครั้งที่ " .. S.tries .. " กำลังสั่ง")
+flush()
+S.sent = clock()
+local how = launch(S.tries, stay)
+S.note("สั่งแล้ว: " .. how)
+flush()
+for left = math.min(30 + S.tries * 5, 60), 1, -1 do
+if not (S.on and S.leaving) then return end
+if S.refused then
+S.note("วาปไม่ผ่าน: " .. S.refused)
+S.refused, S.sent = nil, nil
+S.clear()
+return task.wait(1)
+end
+tell(("%s เข้าใหม่เอง ครั้งที่ %d · อีก %d วิลองใหม่"):format(S.soft and "กำลังย้ายห้อง" or "หลุดจากเกม" .. (S.code and " (" .. S.code .. ")" or ""), S.tries, left))
+task.wait(1)
+end
+end
+function S.leave(text, code, soft)
+if not S.on then return end
+if S.leaving then
+if S.soft and not soft then
+S.soft, S.text, S.code = false, text, code
+S.note("หลุด: " .. text)
+if S.onLost then task.spawn(pcall, S.onLost, text, code) end
+end
+return
+end
+S.leaving, S.soft, S.text, S.code, S.tries = true, soft == true, text, code, 0
+S.note((soft and "ย้ายห้อง: " or "หลุด: ") .. text .. (code and not text:find(tostring(code), 1, true) and " (" .. code .. ")" or ""))
+if not soft and S.onLost then task.spawn(pcall, S.onLost, text, code) end
+task.spawn(function()
+local hold, why = 0, nil
+if not soft then
+local ok, a, b = pcall(rest, code, text)
+if ok then hold, why = a, b end
+end
+for left = hold, 1, -1 do
+if not (S.on and S.leaving) then return end
+tell(("%s เข้าใหม่เองใน %d วิ"):format(why or "พัก", left))
+task.wait(1)
+end
+while S.on and S.leaving do
+local ok, err = pcall(round)
+if not ok then S.note("พลาด: " .. tostring(err)) end
+task.wait(0.5)
+end
+end)
+end
+local going, loads = (read("Saimai_Going.txt") or ""):match("^(%d+) (%d+)")
+going, S.loads = tonumber(going) or 0, 0
+if os.time() - going < 900 then S.loads = tonumber(loads) or 0 end
+local function stage()
+local p = me()
+if S.up or p and p:FindFirstChild("PlayerGui") and game:IsLoaded() then return 4 end
+return p and p:FindFirstChild("PlayerGui") and 3 or p and 2 or game.PlaceId ~= 0 and 1 or 0
+end
+local seen, since
+local function look()
+local now = clock()
+if now - S.last > 10 then
+local gap = now - S.last
+S.born, S.cut = S.born + gap, nil
+if S.pulse and S.pulse < now then S.pulse = now end
+if S.jump then S.jump = S.jump + gap end
+end
+S.last = now
+if S.leaving then return end
+local text, code, shown = fault()
+if text then
+local key = text .. "|" .. tostring(code)
+if key ~= seen then
+seen, since = key, now
+return
+end
+if now - since < 0.8 then return end
+local link = linked()
+if code and code >= 768 and code <= 775 and link ~= false then
+S.jump, seen = nil, nil
+if now - (S.skipAt or -99) > 30 then
+S.skipAt, S.skips = now, 0
+S.note("ย้ายแมพไม่ผ่าน (" .. code .. ") ตัวยังอยู่")
+end
+S.skips = S.skips + 1
+if link == nil and S.skips > 5 then return S.leave(text, code) end
+return S.clear()
+end
+if link ~= true or shown and code or now - since > 6 then return S.leave(text, code) end
+return
+end
+seen = nil
+if linked() == false then
+S.cut = S.cut or now
+if now - S.cut > (S.jump and now - S.jump < 120 and 100 or 20) then return S.leave("ขาดจากเซิร์ฟเงียบ ๆ ไม่มีกล่องขึ้น") end
+return
+end
+S.cut = nil
+if S.loaded then return end
+if game.PlaceId == 0 then
+if os.time() - going < 300 and now - S.born > 40 then return S.leave("เปิดเกมแล้วไม่เข้า") end
+if now - S.born > 600 then S.on = false end
+return
+end
+local at = stage()
+if at ~= S.stage then S.stage, S.born = at, now end
+if at == 4 then
+S.loaded, S.loads = true, 0
+if read("Saimai_NetOK.txt") ~= "1" then task.spawn(S.online) end
+elseif now - S.born > 150 + math.min(S.loads, 2) * 75 then
+S.loads = S.loads + 1
+return S.leave(("โหลดเกมค้างขั้นที่ %d นาน %d วิ"):format(at, now - S.born))
+end
+end
+task.spawn(function()
+while S.on do
+local ok, err = pcall(look)
+if not ok and S.err ~= tostring(err) then
+S.err = tostring(err)
+S.note("ตัวเฝ้าสะดุด: " .. S.err)
+end
+S.beat = clock()
+pcall(flush)
+task.wait(0.5)
+end
+banner(nil)
+end)
+function S.quit(why)
+S.note("เลิกเฝ้า: " .. tostring(why))
+pcall(flush)
+S.on, S.leaving = false, false
+end
+local function started() return g.SaimaiMainGame == game and clock() - (g.SaimaiMainAt or -999) < 180 end
+local function open(name)
+local s = read(name)
+if not s or #s < 1000 or s:find("SaimaiMainAt", 1, true) and not s:find("--END%s*$") then return nil end
+return (loadstring(s))
+end
+local RUN = {}
+function RUN.own()
+local fn = open("Saimai_Main.lua") or open("Saimai_Main2.lua")
+if not fn then return false, "อ่านไฟล์สคริปต์ไม่ได้" end
+g.SaimaiBoot, g.SaimaiMainAt, g.SaimaiMainGame = tostring(game.JobId), clock(), game
+task.spawn(function()
+local ok, err = pcall(fn)
+if not ok then S.crash = short(err, 150) end
+end)
+return true
+end
+function RUN.hub()
+local saved = decode(read("JustHub_SavedKey.json") or "")
+if not (saved and saved.key) then return false, "ไม่มีคีย์ที่จำไว้", true end
+local expiry = tonumber(saved.expiry) or 0
+local ok, src = pcall(function() return game:HttpGet(LOADER .. "?t=" .. os.time()) end)
+local fn = ok and type(src) == "string" and #src > 5000 and loadstring(src) or nil
+if fn then write("JustHub_Loader.lua", src) else fn = open("JustHub_Loader.lua") end
+if not fn then return false, "โหลดจาก GitHub ไม่ได้" end
+g.JustHubSession = { key = saved.key, t = os.time() }
+_G.JustHubExpiry = expiry
+g.SaimaiBoot = tostring(game.JobId)
+local done, why = fn()
+if done == true then return true end
+if why == "UNSUPPORTED" then S.on = false end
+return false, "ตัวโหลดไม่ผ่าน " .. tostring(why), why == "INVALID_KEY" and expiry > 0 and expiry < os.time()
+end
+task.spawn(function()
+while S.on and game.PlaceId == 0 do task.wait(0.3) end
+local id, file = game.PlaceId, "Saimai_GameId.txt"
+if id == LOBBY or id == FARM then
+if game.GameId ~= 0 and read(file) ~= tostring(game.GameId) then write(file, tostring(game.GameId)) end
+elseif HOW ~= "main" then
+local ours, t = false, clock()
+while S.on and read(file) == tostring(game.GameId) and not ours and clock() - t < 60 do
+pcall(function() ours = game:GetService("ReplicatedStorage"):FindFirstChild("RPSet2") ~= nil or me().PlayerGui:FindFirstChild("SaimaiRoomBrowser") ~= nil end)
+task.wait(1)
+end
+if not ours then
+S.on = false
+return
+end
+end
+S.note(("เข้าเกม %s เปิดจาก %s"):format(id == LOBBY and "ล็อบบี้" or id == FARM and "แมพฟาร์ม" or tostring(id), HOW == "auto" and "Autoexecute" or HOW == "queue" and "คิวของตัวรัน" or "กดรันเอง"))
+pcall(function()
+while S.on and not me() do task.wait(0.2) end
+me().OnTeleport:Connect(function(state) S.jump = not tostring(state):find("Failed", 1, true) and clock() or nil end)
+end)
+while S.on and not me():FindFirstChild("PlayerGui") do task.wait(0.2) end
+local runs = 0
+while S.on do
+local now = clock()
+if S.leaving then
+elseif S.up then
+runs = 0
+if now - S.pulse > 120 then
+S.note("สคริปต์เงียบไปเกิน 2 นาที เปิดใหม่")
+S.up, g.SaimaiMainAt = nil, nil
+end
+elseif S.crash or not started() then
+if S.crash then S.note("สคริปต์พัง: " .. S.crash) elseif runs > 0 then S.note("สคริปต์ยังไม่ขึ้น เปิดใหม่") end
+S.crash, runs = nil, runs + 1
+if runs == 6 and os.time() - (tonumber(read("Saimai_Reopen.txt")) or 0) > 900 then
+write("Saimai_Reopen.txt", tostring(os.time()))
+S.leave("เปิดสคริปต์ 5 รอบไม่ขึ้น")
+else
+S.main = nil
+local ok, good, why, over = pcall(RUN[MODE])
+if not ok then good, why = false, good end
+if good then
+task.wait(4)
+if not S.main and not S.crash then S.up, S.pulse = clock(), math.huge end
+end
+if not good then
+S.note("เปิดสคริปต์ไม่ได้: " .. tostring(why))
+if over then
+tell(tostring(why) .. " เปิดหน้าใส่คีย์ใหม่")
+task.wait(12)
+return S.quit(why)
+end
+g.SaimaiMainAt = nil
+task.wait(math.min(3 * runs, 30))
+end
+end
+end
+task.wait(1)
+end
+end)
+return S
+]=]
+local src = ('local MODE = "%s"\n'):format(viaHub and "hub" or "own") .. GUARD .. "\n--END"
+
+local name = viaHub and "JustHub" or "Saimai"
+local AUTO = [[
+-- ย้ายไฟล์นี้ไปไว้ในโฟลเดอร์ Autoexecute ของตัวรัน ครั้งเดียวพอ เข้าเกมเมื่อไหร่สคริปต์เปิดเอง
+for _ = 1, 40 do
+	for _, n in ipairs({ "@_Boot.lua", "@_Boot2.lua" }) do
+		local ok, s = pcall(readfile, n)
+		local fn = ok and type(s) == "string" and s:sub(-5) == "--END" and loadstring(s)
+		if fn then return fn(s, "auto") end
+	end
+	task.wait(0.5)
+end]]
+for _, it in ipairs({ { "_Boot.lua", src }, { "_Boot2.lua", src }, { "_AutoExec.lua", (AUTO:gsub("@", name)) } }) do
+local file, text = name .. it[1], it[2]
+pcall(function()
+local same, now = pcall(readfile, file)
+if not (same and now == text) then writefile(file, text) end
+end)
+end
+local ok, b = pcall(function() return loadstring(src)(src, "main") end)
+Boot = ok and type(b) == "table" and b or { log = {}, says = "", how = "main", arm = function() return false end, leave = function() end, clear = function() end, quit = function() end }
+Boot.up, Boot.main = nil, true
+Boot.file = name
+end
 do
 local t = os.clock()
 while not game:IsLoaded() and os.clock() - t < 60 do task.wait(0.2) end
@@ -1310,7 +1824,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "29/12-36" }
+local Kit = { conns = {}, tints = {}, VERSION = "30/12-40" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -1642,94 +2156,17 @@ Kit.bootLabel.Text = t
 end
 end
 
-local Net = { lobby = 94073499984480, farm = 92008398898600 }
+local Net = setmetatable({ lobby = 94073499984480, farm = 92008398898600, id = tostring(lp.UserId) }, { __index = function(_, k)
+if k == "leaving" then return Boot.leaving == true and not Boot.soft end
+return nil
+end })
 do
+function Net.arm(again) return Boot.arm(again) end
+function Net.clear() Boot.clear() end
 
-local CODE = [[
-local g, job = getgenv and getgenv() or _G, tostring(game.JobId)
-if g.SaimaiBoot == job then return end
-g.SaimaiBoot = job
-for _ = 1, 30 do
-	local ok, src = pcall(readfile, "Saimai_Main.lua")
-	local fn = ok and type(src) == "string" and #src > 1000 and loadstring(src)
-	if fn then fn() break end
-	task.wait(1)
-end]]
-
-local HUB = [[
-local g, job = getgenv and getgenv() or _G, tostring(game.JobId)
-if g.SaimaiBoot == job then return end
-g.SaimaiBoot = job
-while not game:IsLoaded() do task.wait(0.2) end
-for _ = 1, 10 do
-	local ok, done = pcall(function()
-		local saved = game:GetService("HttpService"):JSONDecode(readfile("JustHub_SavedKey.json"))
-		g.JustHubSession = { key = saved.key, t = os.time() }
-		_G.JustHubExpiry = tonumber(saved.expiry) or 0 -- เวลาคีย์ตัวเดียวกับหน้าใส่คีย์
-		local src = game:HttpGet("https://raw.githubusercontent.com/oveearn20/Game/main/GameLoader.lua?t=" .. os.time())
-		return loadstring(src)()
-	end)
-	if ok and done == true then break end
-	task.wait(3)
-end]]
-function Net.arm(again)
-if Net.armed and not again then return true end
-local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
-local has, yes = pcall(function() return isfile("Saimai_Main.lua") end)
-if viaHub then
-local saved, has = pcall(function() return isfile("JustHub_SavedKey.json") end)
-if q and saved and has then Net.armed = pcall(q, HUB) end
-elseif q and has and yes then Net.armed = pcall(q, CODE) end
-return Net.armed == true
-end
-function Net.box()
-local found
-pcall(function()
-for _, b in ipairs(game:GetService("CoreGui").RobloxPromptGui.promptOverlay:GetChildren()) do
-if b.Name == "ErrorPrompt" and b.Visible then found = b end
-end
-end)
-return found
-end
-function Net.prompt()
-local text = ""
-pcall(function()
-local box = Net.box()
-for _, d in ipairs(box and box:GetDescendants() or {}) do
-if d:IsA("TextLabel") then text = text .. d.Text .. " " end
-end
-end)
-return text, tonumber(text:match("(%d%d%d)%s*%)"))
-end
-local LOST = { [266] = true, [271] = true, [274] = true, [275] = true, [276] = true, [277] = true, [278] = true, [279] = true,
-[288] = true, [290] = true, [291] = true, [292] = true }
-
-function Net.kind()
-local text, code = Net.prompt()
-if text == "" or text ~= Net.seen then
-Net.seen = text
-return nil, text, code
-end
-if code and code >= 768 and code <= 775 then return "move", text, code end
-if code and LOST[code] then return "lost", text, code end
-local low = text:lower()
-for _, w in ipairs({ "รีสตาร์ท", "ปิดปรับปรุง", "ปิดเซิร์ฟ", "restart", "shutting down", "shut down", "maintenance" }) do
-if low:find(w, 1, true) then return "lost", text, code end
-end
-return "kicked", text, code
-end
-function Net.clear() pcall(function() game:GetService("GuiService"):ClearError() end) end
-
-function Net.hop(old)
-local ok = not old and pcall(function() game:GetService("ExperienceService"):LaunchExperience({ placeId = Net.lobby }) end)
-if not ok then pcall(function() game:GetService("TeleportService"):Teleport(Net.lobby, lp) end) end
-return ok
-end
-
-function Net.moveRoom()
-pcall(function() writefile("Saimai_Move.txt", tostring(os.time())) end)
-Net.arm(true)
-Net.hop()
+function Net.moveRoom(why)
+pcall(function() writefile("Saimai_Move_" .. Net.id .. ".txt", tostring(os.time())) end)
+Boot.leave(why or "กดเปลี่ยนห้อง", nil, true)
 end
 
 Net.avoid = {}
@@ -1761,66 +2198,14 @@ end
 function Net.lastRoom()
 local id
 pcall(function()
-local at = tonumber(readfile("Saimai_Move.txt"))
-if at and math.abs(os.time() - at) < 600 then id = tonumber(readfile("Saimai_Room.txt")) end
+local at = tonumber(readfile("Saimai_Move_" .. Net.id .. ".txt"))
+if at and math.abs(os.time() - at) < 600 then id = tonumber(readfile("Saimai_Room_" .. Net.id .. ".txt")) end
 end)
 return id
 end
 function Net.boots()
 local ok, v = pcall(readfile, "Saimai_AutoOK.txt")
 return ok and v == "1"
-end
-function Net.online()
-local ok, left = false, 2
-for _, url in ipairs({ "https://www.gstatic.com/generate_204", "https://www.roblox.com/robots.txt" }) do
-task.spawn(function()
-local good, err = pcall(function() return game:HttpGet(url) end)
-if good or tostring(err):find("HTTP %d%d%d") then ok = true end
-left = left - 1
-end)
-end
-local t = os.clock()
-while not ok and left > 0 and os.clock() - t < 8 do task.wait(0.2) end
-return ok
-end
-
-
-function Net.kickRest(code)
-local list, now = {}, os.time()
-pcall(function()
-for _, t in ipairs(HttpService:JSONDecode(readfile("Saimai_Kicks.json"))) do
-if tonumber(t) and now - t < 600 and now >= t then list[#list + 1] = t end
-end
-end)
-list[#list + 1] = now
-pcall(function() writefile("Saimai_Kicks.json", HttpService:JSONEncode(list)) end)
-if #list > 5 then return 120, (code == 273 or code == 264 or code == 276) and "ไอดีนี้เปิดอยู่ที่เครื่องอื่นด้วย" or "โดนเตะถี่ " .. #list .. " ครั้งใน 10 นาที" end
-return 0
-end
-function Net.goLobby(tell, hold, why)
-if Net.leaving then return end
-Net.leaving = true
-task.spawn(function()
-for left = hold or 0, 1, -1 do
-if not Net.leaving then return end
-pcall(tell, ("%s เข้าใหม่เองใน %d วิ"):format(why or "รอ", left))
-task.wait(1)
-end
-local rest, try, since = 25, 0, os.clock()
-while Net.leaving do
-while not Net.online() and os.clock() - since < 90 do
-pcall(tell, "เน็ตหลุด รอเน็ตกลับมาแล้วจะเข้าเกมใหม่เอง")
-task.wait(5)
-end
-since, try = os.clock(), try + 1
-Net.arm(try % 3 == 0)
-pcall(tell, ("หลุดจากเซิร์ฟ กำลังเข้าเกมใหม่เอง ครั้งที่ %d"):format(try))
-
-Net.hop(try % (game.PlaceId == Net.lobby and 2 or 4) == 0)
-task.wait(rest)
-rest = math.min(rest + 20, 120)
-end
-end)
 end
 function Net.where()
 if game.PlaceId == Net.lobby then return "lobby" end
@@ -1908,14 +2293,14 @@ Net.arm()
 if Net.where() == "lobby" then
 local function lobby()
 local pg = lp:WaitForChild("PlayerGui")
-if genv.SaimaiBoot == tostring(game.JobId) then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
+if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
 if genv.SaimaiStop then task.spawn(pcall, genv.SaimaiStop) end
 if genv.JoinRoomStop then pcall(genv.JoinRoomStop) end
 pcall(function()
 local ok, saved = pcall(function() return HttpService:JSONDecode(readfile("Saimai_Config.json")) end)
 saved = ok and type(saved) == "table" and saved or { ver = 2 }
 saved.auto = not Net.halted()
-if saved.auto and Net.sw.on == false then Net.power(true) end
+if saved.auto and Net.sw.on ~= true then Net.power(true) end
 Kit.theme(saved.theme)
 writefile("Saimai_Config.json", HttpService:JSONEncode(saved))
 end)
@@ -2220,10 +2605,11 @@ return nil
 end
 step(4)
 say(("เข้าห้อง #%d (%d คน)"):format(room.id, room.count))
-pcall(function() writefile("Saimai_Room.txt", tostring(room.id)) end)
+pcall(function() writefile("Saimai_Room_" .. Net.id .. ".txt", tostring(room.id)) end)
 Net.arm()
 answer, moving = nil, nil
 local n, got = 1, nil
+Boot.jump = os.clock()
 press(button, 1)
 pressedAt = os.clock()
 local untilAt = os.clock() + 10
@@ -2299,7 +2685,7 @@ go()
 end
 end)
 Kit.button(panel, "คัดลอก log", 101, 96, 82, 28, "glass", function()
-local out = table.concat(log, "\n")
+local out = table.concat(log, "\n") .. "\n— หลุด/เข้าใหม่ —\n" .. table.concat(Boot.log, "\n")
 pcall(writefile, "JoinRoom.txt", out)
 local copy = setclipboard or toclipboard
 info.Text = (copy and pcall(copy, out)) and "คัดลอกแล้ว วางส่งได้เลย" or "คัดลอกไม่ได้ เปิดไฟล์ JoinRoom.txt แทน"
@@ -2311,28 +2697,33 @@ for _, con in ipairs(Kit.conns) do con:Disconnect() end
 spin(false)
 gui:Destroy()
 end
-Kit.button(panel, "ปิด", 188, 96, 82, 28, "danger", genv.JoinRoomStop)
+Kit.button(panel, "ปิด", 188, 96, 82, 28, "danger", function()
+Boot.quit("กดปิดในล็อบบี้")
+genv.JoinRoomStop()
+end)
 
 local function back(t)
 say(t)
 pcall(function() writefile("JoinRoom.txt", table.concat(log, "\n")) end)
 end
+
+Boot.onLost = function(t, code)
+if not gui.Parent then return end
+run = run + 1
+spin(true)
+searching, title.Text = false, "หลุด กำลังกลับ"
+back(Kit.cutText(t, 90))
+end
+Boot.onTell = function(t) if gui.Parent then say(t) end end
+Boot.up, Boot.pulse = os.clock(), os.clock()
 task.spawn(function()
+local from = os.clock()
 while gui.Parent do
-local kind, _, code = Net.kind()
-if kind == "move" then
-Net.clear()
-elseif kind == "lost" and not Net.leaving then
-run = run + 1
-title.Text = "เน็ตหลุด กำลังกลับ"
-local hold, why = 0, nil
-if code == 276 then hold, why = Net.kickRest(code) end
-Net.goLobby(back, hold, why)
-elseif kind == "kicked" and not Net.leaving then
-run = run + 1
-mark(false)
-title.Text = "โดนออก กำลังกลับ"
-Net.goLobby(back, Net.kickRest(code))
+Boot.pulse = os.clock()
+if not searching or Boot.leaving then from = os.clock() end
+if os.clock() - from > 360 then
+from = os.clock()
+Boot.leave("อยู่ล็อบบี้ 6 นาทีแล้วเข้าห้องไม่ได้", nil, true)
 end
 task.wait(1)
 end
@@ -2642,12 +3033,16 @@ if env.AutoFishStop then pcall(env.AutoFishStop) end
 local CFG_FILE = "Saimai_Config.json"
 
 local CFG = { eco = true, lowGfx = true, no3d = false, carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
-full = 120, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2, tab = "home", wx = 0, wy = 6, px = 12, py = -40, mini = false, auto = false, ver = 2 }
-View.defaults = { eco = true, lowGfx = true, no3d = false, carSpeed = 180, eatAt = 50, near = 2, flip = false, full = 120, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2 }
+full = 100, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2, tab = "home", wx = 0, wy = 6, px = 12, py = -40, mini = false, auto = false, ver = 2, tune = 39 }
+View.defaults = { eco = true, lowGfx = true, no3d = false, carSpeed = 180, eatAt = 50, near = 2, flip = false, full = 100, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2 }
 pcall(function()
 local saved = HttpService:JSONDecode(readfile(CFG_FILE))
 
 if saved.ver ~= CFG.ver then saved.carSpeed, saved.walkSpeed, saved.eatAt, saved.ver = nil, nil, nil, nil end
+if saved.tune ~= CFG.tune then
+if saved.full == 120 then saved.full = nil end
+saved.tune = nil
+end
 for k, v in pairs(saved) do
 if CFG[k] ~= nil and type(v) == type(CFG[k]) then CFG[k] = v end
 end
@@ -2778,7 +3173,17 @@ STATS.odds = { Fish = 27.7, Mackerel = 26, Squid = 19.1, Salmon = 13.9, Crab = 8
 STATS.double, STATS.hits, STATS.startValue = 15, 0, 0
 STATS.cap = 30
 do
-local CAP = STATS.cap
+local seen = {}
+function STATS.learnCap(id, had, n)
+if n > STATS.cap then STATS.cap = n end
+if n ~= had or had < 15 then return false end
+if seen[id] == had and STATS.cap ~= had then
+STATS.cap = had
+View.log(("ปลาชนิดนึงถือได้สุด %d ตัว ปรับจุดขายตามให้แล้ว"):format(had), "good")
+end
+seen[id] = had
+return true
+end
 function STATS.learn(state)
 for _, it in pairs(type(state) == "table" and type(state.items) == "table" and state.items or {}) do
 local price = type(it) == "table" and STATS.price[it.id] and tonumber(it.price)
@@ -2792,6 +3197,7 @@ return sum
 end
 
 function STATS.castsLeft(most)
+local CAP = STATS.cap
 if STATS.hits < 25 or not STATS.fishFrom then return nil end
 local have, two = {}, 1 + STATS.double / 100
 for _, id in ipairs(FISH_IDS) do have[id] = bag(id) end
@@ -2835,7 +3241,7 @@ ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, args
 done = true
 end)
 local t = os.clock()
-while not done and os.clock() - t < timeout do task.wait(0.05) end
+while not done and os.clock() - t < timeout do task.wait() end
 if not done then return false, "เซิร์ฟเวอร์ไม่ตอบ" end
 return ok, res
 end
@@ -2972,6 +3378,7 @@ end
 
 
 
+
 local gapQuick, fast = false, { normal = {}, quick = {}, bad = 0 }
 Fish.fast = fast
 local function middle(list)
@@ -2981,12 +3388,16 @@ return s[math.ceil(#s / 2)]
 end
 local function giveUp(why)
 fast.off = true
-View.log("เหวี่ยงไว: เลิกใช้ " .. why, "warn")
+fast.nap = math.min((fast.nap or 300) * 2, 7200)
+fast.back = os.clock() + fast.nap
+View.log(("เหวี่ยงไว: พัก %d นาที (%s)"):format(fast.nap // 60, why), "warn")
 end
 local function measure()
 if not (gapAt and ackAt and ackAt > gapAt) then return end
 local list = gapQuick and fast.quick or fast.normal
 list[#list + 1] = ackAt - gapAt
+if gapQuick then fast.bad = 0 end
+if fast.now then fast.trip, fast.now = 0, nil end
 if #list > 9 then table.remove(list, 1) end
 gapAt = nil
 if #fast.quick >= 3 and #fast.normal >= 3 and not fast.off then
@@ -3001,18 +3412,56 @@ end
 end
 local function recast(my)
 gapAt, gapQuick = os.clock(), false
-if not CFG.quick or fast.off then return end
-if not fast.told and #fast.quick > #fast.normal then return end
-gapQuick = true
-task.delay(0.25 + math.random() * 0.15, function()
-local from = gapAt
-if not (from and Fish.on and my == Fish.run and request) or (ackAt and ackAt > from) then return end
-local ok, res = pcall(function() return request:InvokeServer("fishCast") end)
-if from ~= gapAt then return end
-if not ok or type(res) == "table" and res.ok == false then
-gapQuick, fast.bad = false, fast.bad + 1
-if fast.bad >= 2 and not fast.off then giveUp("เกมไม่ให้เหวี่ยงแทรก") end
+if fast.off and fast.back and os.clock() > fast.back then
+fast.off, fast.back, fast.told, fast.bad = nil, nil, nil, 0
+fast.normal, fast.quick, fast.trip = {}, {}, 0
 end
+if not CFG.quick or fast.off or STATS.quiz() then return end
+if bag("Balt") < 1 or fishCount() >= STATS.full then return end
+if gapAt - (fast.at or -9) < 3 then return end
+if not fast.told and #fast.quick > #fast.normal then return end
+gapQuick, fast.at = true, gapAt
+local from = gapAt
+local function live() return from == gapAt and Fish.on and my == Fish.run and request ~= nil and not STATS.quiz() end
+task.delay(0.03 + math.random() * 0.05, function()
+if not live() or (ackAt and ackAt > from) then return end
+local function cast()
+castAt, Fish.last, acked, ended = os.clock(), os.clock(), false, false
+return ask(request, 3, "fishCast")
+end
+local function silent()
+local t = os.clock()
+while live() and not acked and os.clock() - t < 2.2 do task.wait(0.05) end
+return live() and not acked
+end
+local function refused(good, r) return not good or type(r) == "table" and r.ok == false end
+local ok, res
+fast.now = nil
+if (fast.trip or 0) < 2 then
+local stopped = false
+task.spawn(function() ask(request, 3, "fishStop") stopped = true end)
+fast.now = true
+ok, res = cast()
+if refused(ok, res) then
+fast.now, fast.trip = nil, (fast.trip or 0) + 1
+local t = os.clock()
+while not stopped and os.clock() - t < 3 do task.wait() end
+if not live() then return end
+if not acked then ok, res = cast() end
+elseif silent() then
+fast.now, fast.trip = nil, (fast.trip or 0) + 1
+ok, res = cast()
+end
+else
+ok, res = ask(request, 3, "fishStop")
+if not live() then return end
+if ok then ok, res = cast() end
+end
+if not refused(ok, res) and not silent() then return end
+gapQuick, fast.bad = false, fast.bad + 1
+if fast.bad >= 3 and not fast.off then giveUp("เกมไม่ให้เหวี่ยงไว") end
+if refused(ok, res) then task.wait(0.8) end
+if live() and not acked then Fish.cast() end
 end)
 end
 
@@ -3022,11 +3471,12 @@ local RARE = { Shark = "ฉลาม", Treasure = "สมบัติ" }
 local function count(qty, id)
 landed, Fish.dry = nil, 0
 STATS.hits, STATS.hitAt = STATS.hits + 1, os.clock()
-local before = Fish.before or 0
+local before, had = Fish.before or 0, Fish.had and id and Fish.had[id]
 task.delay(0.6, function()
+local full = had ~= nil and had ~= false and STATS.learnCap(id, had, bag(id))
 local gain, n = fishCount() - before, qty
 if gain > 0 and gain <= 6 then n = gain
-elseif id and bag(id) >= STATS.cap then return end
+elseif full or id and bag(id) >= STATS.cap then return end
 Fish.got = Fish.got + n
 STATS.catch(n)
 if View.pop then pcall(View.pop, n) end
@@ -3042,6 +3492,7 @@ function Fish.settle() if landed and os.clock() - landed > 1.2 then count(1) end
 
 onPush = function(data)
 if not Fish.on or type(data) ~= "table" then return end
+if data.char ~= nil and data.char ~= lp.Character then return end
 local kind = data.kind
 if type(kind) == "string" and kind:sub(1, 4) == "fish" then
 Fish.alive = os.clock()
@@ -3050,6 +3501,8 @@ end
 if kind == "fishCast" then
 acked, Fish.last, Fish.ackAt, Fish.why = true, os.clock(), os.clock(), nil
 ackAt, Fish.before = os.clock(), fishCount()
+Fish.had = {}
+for _, id in ipairs(FISH_IDS) do Fish.had[id] = bag(id) end
 if tonumber(lp:GetAttribute("SaimaiBagItem_RodLv1")) == 0 then STATS.rodIgnore = true end
 setStatus("รอปลากินเบ็ด...")
 elseif kind == "fishAuto" then
@@ -3104,6 +3557,7 @@ local took = os.clock() - sent
 STATS.rtt = STATS.rtt and (STATS.rtt * 0.7 + took * 0.3) or took
 if not (ok and type(res) == "table" and (res.miss or 0) > 0) then return end
 judge(false)
+tol = math.min(tol, 0.05)
 task.wait(half * 0.5)
 last = os.clock()
 end
@@ -6301,7 +6755,7 @@ View.flipRow, View.row, View.heading, View.gear = flipRow, row, heading, gear
 
 heading("ฟาร์ม")
 slideRow("ความเร็วรถ", "carSpeed", 100, 300, 10, "", { { "นิ่ม 120", 120 }, { "กลาง 150", 150 }, { "ไว 180", 180 } })
-flipRow("ขายตอนคุ้มสุดเอง", "ปลาชนิดที่ตกบ่อยเต็ม 30 แล้ว ตกต่อได้น้อยลง ก็ไปขายเลย", function() return CFG.smart end, function(on)
+flipRow("ขายตอนคุ้มสุดเอง", "ปลาชนิดที่ตกบ่อยเต็มแล้ว ตกต่อได้น้อยลง ก็ไปขายเลย", function() return CFG.smart end, function(on)
 CFG.smart = on
 saveCfg()
 end)
@@ -6337,7 +6791,7 @@ end)
 end
 show()
 end
-flipRow("เหวี่ยงเบ็ดไว (ทดลอง)", "ไม่รอเกมหลังได้ปลา วัดผลเอง ถ้าไม่เร็วขึ้นจะเลิกเอง", function() return CFG.quick end, function(on)
+flipRow("เหวี่ยงเบ็ดไว (ทดลอง)", "เก็บเบ็ดแล้วเหวี่ยงใหม่ทันที ได้ปลาเพิ่มราว 10% ไม่ไวขึ้นจะพักเอง", function() return CFG.quick end, function(on)
 CFG.quick = on
 Fish.fast.off, Fish.fast.bad = nil, 0
 saveCfg()
@@ -6452,6 +6906,7 @@ if os.clock() - sure < 3 then
 CFG.auto = false
 Net.power(false)
 saveCfg()
+Boot.quit("กดปิดสคริปต์")
 View.shutdown()
 else
 sure = os.clock()
@@ -6840,6 +7295,8 @@ for _, it in ipairs(STATS.checks or {}) do
 out[#out + 1] = (it[2] == true and "✓ " or it[2] == false and "✗ " or "? ") .. it[1] .. (it[3] and " - " .. it[3] or "")
 end
 for _, l in ipairs(View.lines) do out[#out + 1] = l[1] .. " " .. l[2] end
+out[#out + 1] = "— หลุด/เข้าใหม่ —"
+for i = math.max(1, #Boot.log - 40), #Boot.log do out[#out + 1] = Boot.log[i] end
 return table.concat(out, "\n")
 end
 function View.saveLog()
@@ -6865,6 +7322,11 @@ end)
 end)()
 
 
+function STATS.autoFile()
+if Boot.auto then return true end
+local ok, v = pcall(readfile, Boot.file .. "_AutoSeen.txt")
+return ok and v == "1"
+end
 function STATS.check()
 local out = {}
 local function add(name, ok, note) out[#out + 1] = { name, ok, note } end
@@ -6874,8 +7336,10 @@ writefile("Saimai_Test.txt", "1")
 assert(readfile("Saimai_Test.txt") == "1")
 end)
 add("เขียนไฟล์", wrote, not wrote and "จำค่าไม่ได้ และโหลดต่อเองไม่ได้" or nil)
-local armed = Net.arm()
-add("โหลดต่อ", armed, not armed and "ไม่มี queue_on_teleport ย้ายห้องแล้วต้องรันเอง หรือใส่ไฟล์ไว้ใน autoexec" or nil)
+local move = " ย้ายไฟล์ " .. Boot.file .. "_AutoExec.lua จาก Workspace ไป Autoexecute"
+if STATS.autoFile() then add("รันเองหลังหลุด", true, "ผ่าน Autoexecute")
+elseif Net.arm() then add("รันเองหลังหลุด", nil, "ใช้คิวของตัวรัน บางรอบอาจไม่ติด" .. move)
+else add("รันเองหลังหลุด", false, "ตัวรันไม่มีคิว ต้อง" .. move:sub(2)) end
 local http = (syn and syn.request) or http_request or request
 add("ส่งเน็ต", http ~= nil or nil, http == nil and "ส่ง Discord ไม่ได้ แต่ฟาร์มได้ปกติ" or nil)
 local req = remoteAt("RPSet2", "Request")
@@ -7030,34 +7494,25 @@ end
 if idle > 600 and not blocked and CFG.auto and not STATS.moving() and now - (Guard.hopAt or -9999) > 600 then
 Guard.hopAt = now
 setStatus("10 นาทีไม่คืบหน้า ย้ายห้องใหม่...")
+View.log("10 นาทีไม่คืบหน้า ย้ายห้อง", "warn")
 if UI.alert then task.spawn(pcall, UI.alert, "⚠️ 10 นาทีไม่มีอะไรคืบหน้า กำลังย้ายห้อง") end
-Net.moveRoom()
+Net.moveRoom("10 นาทีไม่คืบหน้า")
 end
 end
 
 
-local function checkDisconnect()
-local kind, text, code = Net.kind()
-if kind == "move" then
-Net.clear()
-elseif kind == "lost" and not Net.leaving then
-stopAll("หลุดจากเซิร์ฟ (" .. tostring(code) .. ") กำลังกลับล็อบบี้")
-if UI.alert then task.spawn(pcall, UI.alert, "⚠️ หลุดจากเซิร์ฟ (" .. tostring(code) .. ") กำลังกลับล็อบบี้หาห้องใหม่เอง") end
-local hold, why = 0, nil
-if code == 276 then hold, why = Net.kickRest(code) end
-Net.goLobby(setStatus, hold, why)
-elseif kind == "kicked" and not Net.leaving then
-if CFG.quick then
+Boot.onLost = function(t, code)
+local why = Kit.cutText(t, 90)
+if CFG.quick and (code == 267 or code == 268 or code == nil and (why:lower():find("kick", 1, true) or why:find("เตะ", 1, true))) then
 CFG.quick = false
 saveCfg()
 View.log("ปิดเหวี่ยงเบ็ดไวให้แล้ว เผื่อเป็นสาเหตุที่โดนออก", "warn")
 end
-local hold, why = Net.kickRest(code)
-stopAll("โดนออกจากเกม กำลังเข้าใหม่เอง: " .. text:sub(1, 120))
-if UI.alert then task.spawn(pcall, UI.alert, "⛔ โดนออกจากเกม กำลังเข้าใหม่เอง: " .. text:sub(1, 200)) end
-Net.goLobby(setStatus, hold, why)
+stopAll("หลุดจากเกม กำลังเข้าใหม่เอง: " .. why)
+View.log("หลุดจากเกม " .. (code and "(" .. code .. ") " or "") .. why, "bad")
+if UI.alert then UI.alert("⚠️ หลุดจากเกม กำลังเข้าใหม่เอง: " .. why) end
 end
-end
+Boot.onTell = function(t) if Net.leaving then setStatus(t) end end
 
 
 local function checkAvoid()
@@ -7083,12 +7538,12 @@ return
 end
 if STATS.metWho ~= who then
 STATS.metWho = who
-pcall(function() Net.badRooms(tonumber(readfile("Saimai_Room.txt"))) end)
+pcall(function() Net.badRooms(tonumber(readfile("Saimai_Room_" .. Net.id .. ".txt"))) end)
 View.log("เจอ @" .. who .. " กำลังย้ายห้อง", "warn")
 if UI.alert then task.spawn(pcall, UI.alert, "⚠️ เจอ @" .. who .. " ในห้อง กำลังย้ายห้อง") end
 end
 setStatus("เจอ @" .. who .. " กำลังย้ายห้อง...")
-Net.moveRoom()
+Net.moveRoom("เจอ @" .. who)
 end
 
 
@@ -7153,15 +7608,59 @@ end
 STATS.guardId, STATS.guardBeat = 1, os.clock()
 task.spawn(function()
 while View.gui.Parent do
-pcall(checkDisconnect)
+Boot.pulse = os.clock()
 pcall(checkAvoid)
 task.wait(1)
 end
 end)
 task.spawn(function()
 while View.gui.Parent do
-if View.moveNote then View.moveNote.Text = Net.boots() and "ย้ายเองเฉพาะตอนค้าง 10 นาที หรือเจอคนในรายชื่อ" or "จะย้ายหนีคนในรายชื่อได้ ต้องกดเปลี่ยนห้องก่อน 1 ครั้ง" end
+if View.moveNote then
+View.moveNote.Text = STATS.autoFile() and "เปิดตลอด · รันเองผ่าน Autoexecute แล้ว ติดทุกรอบ" or "เปิดตลอด · ยังไม่มีไฟล์ใน Autoexecute บางรอบอาจไม่รันเอง"
+end
 task.wait(5)
+end
+end)
+task.spawn(function()
+local silent, count, missAt, whole = 0, -1, os.clock(), false
+local half = "Saimai_Half_" .. Net.id .. ".txt"
+local function look()
+local now, req = os.clock(), remoteAt("RPSet2", "Request")
+if Boot.leaving or not CFG.auto then
+silent, missAt = 0, now
+elseif not req then
+local n = #RS:GetChildren()
+if n ~= count then count, missAt = n, now end
+local ok, times = pcall(readfile, half)
+times = ok and tonumber(times) or 0
+if now - missAt > 90 and times < 2 then
+missAt = now
+pcall(writefile, half, tostring(times + 1))
+Boot.leave("แมพโหลดมาไม่ครบ")
+end
+else
+missAt = now
+if not whole then
+whole = true
+pcall(function() if readfile(half) ~= "0" then writefile(half, "0") end end)
+end
+
+local ok, why = true, nil
+if now - (STATS.markAt or now) > 180 then ok, why = ask(req, 8, "fishState") end
+silent = not ok and why == "เซิร์ฟเวอร์ไม่ตอบ" and silent + 1 or 0
+if silent >= 3 and not STATS.moving() then
+silent = 0
+if not (Boot.linked and Boot.linked() == true) then Boot.leave("เซิร์ฟเวอร์ไม่ตอบ ไม่มีกล่องขึ้น")
+elseif now - (Guard.hopAt or -9999) > 600 then
+Guard.hopAt = now
+Net.moveRoom("เซิร์ฟเวอร์ค้าง ไม่ตอบ 3 ครั้ง")
+end
+end
+end
+end
+while View.gui.Parent do
+pcall(look)
+task.wait(8)
 end
 end)
 local function guardLoop(id)
@@ -7701,6 +8200,11 @@ View.rest:Destroy()
 end
 View.shutdown = shutdown
 env.SaimaiStop = shutdown
+Boot.up, Boot.pulse = os.clock(), os.clock()
+if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
+task.delay(15, function()
+if Boot.auto or Boot.how == "queue" then pcall(function() writefile(Boot.file .. "_AutoSeen.txt", Boot.auto and "1" or "0") end) end
+end)
 
 if CFG.auto then
 STATS.waiting = true
@@ -7830,6 +8334,7 @@ if viaHub and left and left <= 0 then
 gui.Enabled = true
 ui.sub.Text = "ปิดสคริปต์แล้ว ต่ออายุคีย์"
 if UI.alert then task.spawn(pcall, UI.alert, "⛔ คีย์หมดอายุ ปิดสคริปต์แล้ว") end
+Boot.quit("คีย์หมดอายุ")
 if env.SaimaiStop then pcall(env.SaimaiStop) end
 env.SaimaiGen = env.SaimaiGen + 1
 task.wait(10)
@@ -7839,8 +8344,8 @@ task.wait(1)
 end
 gui:Destroy()
 end)
+--END
 ]==]
-pcall(function() writefile("Saimai_Main.lua", SRC) end)
 local fn, err = loadstring(SRC)
 if fn then
 	fn()
@@ -8177,7 +8682,11 @@ if game_ and game_.run then
     -- รันแยกเธรด แล้วคืน true ทันที หน้าใส่คีย์จะได้โชว์กล่องเวลาโดยไม่ต้องรอสคริปต์ทำงานจบ
     task.spawn(function()
         local ok, runErr = pcall(game_.run)
-        if not ok then warn("[JustHub] " .. game_.name .. ": " .. tostring(runErr)) end
+        if not ok then
+            warn("[JustHub] " .. game_.name .. ": " .. tostring(runErr))
+            local guard = ((getgenv and getgenv()) or _G).SaimaiGuard -- บอกตัวเฝ้าให้เปิดใหม่ทันที
+            if type(guard) == "table" then guard.crash = tostring(runErr) end
+        end
     end)
     return true
 end
