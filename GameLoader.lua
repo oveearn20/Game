@@ -629,6 +629,7 @@ G.__FCS_ACTIVE_UNTIL = 0
 for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 end
 if G.FishCheckAuto == nil then G.FishCheckAuto = true end
+if G.__FCS_NEED_HUMAN == nil then G.__FCS_NEED_HUMAN = false end -- true = เกมค้างรอคนกดเลขจริง ๆ (AUTO ช่วยไม่ได้แล้ว)
 G.__FCS_BEAT = os.clock(); G.__FCS_DEAD = false; G.__FCS_READY = false
 local RPSet2 = RS:WaitForChild("RPSet2")
 local push = RPSet2:WaitForChild("Push")
@@ -1341,7 +1342,7 @@ task.wait(poll())
 end
 if cur ~= c then return end
 if not gui then
-if c.token then directVerify(c, pred, "ไม่เจอหน้าต่าง") end
+if c.token then directVerify(c, pred, "ไม่เจอหน้าต่าง") else G.__FCS_NEED_HUMAN = true refresh("หาหน้าต่างไม่เจอ ตอบเองครับ") end
 return
 end
 c.gui = gui
@@ -1352,11 +1353,13 @@ if think > 0 then task.wait(think) end
 if cur ~= c or not validGui(gui) then return end
 local left = c.label and tonumber(tostring(c.label.Text):match("ตอบผิดได้อีก%s*(%d+)"))
 if left == 0 and not LAST_TRY_AUTO then
+G.__FCS_NEED_HUMAN = true
 refresh("โอกาสสุดท้าย AUTO ไม่กด อ่านได้ " .. pred .. " ตอบเองครับ")
 return
 end
 
 if not c.conf and not UNSURE_TRY then
+G.__FCS_NEED_HUMAN = true
 refresh("อ่านได้ " .. pred .. " แต่ไม่ชัวร์ ตอบเองครับ")
 return
 end
@@ -1367,6 +1370,7 @@ if #pre > 0 then
 if #pre < 3 and table.concat(pre) == pred:sub(1, #pre) then
 first = #pre + 1
 else
+G.__FCS_NEED_HUMAN = true
 refresh("มีเลขค้างอยู่ในช่อง (" .. table.concat(pre) .. ") ไม่ตรงที่อ่านได้ ตอบเองครับ")
 c.autoErr = "มีเลขค้างอยู่ในช่อง " .. table.concat(pre)
 return
@@ -1390,6 +1394,7 @@ return
 end
 c.autoErr = why
 c.guiDump = describeGui(gui)
+G.__FCS_NEED_HUMAN = true
 refresh("AUTO ติดขัด: " .. why .. " ตอบต่อเองได้")
 return
 end
@@ -1616,6 +1621,7 @@ pressLog = {}, token = ch.token, conns = {}, depth = opts.depth, src = opts.src 
 fromScreen = (ch.token == nil)}
 cur = c
 G.__FCS_ACTIVE_UNTIL = now + 100
+G.__FCS_NEED_HUMAN = false
 refresh("เจอเช็คแล้ว กำลังอ่านเลข...")
 local function RC(sig, f)
 local cn = sig:Connect(function(...)
@@ -1706,7 +1712,7 @@ if os.clock() - last > slice then task.wait(); last = os.clock() end
 end, timeLeft(c) < 12)
 end
 if cur ~= c then return end
-if not pred then refresh("อ่านภาพไม่ได้ ตอบเองครับ") return end
+if not pred then G.__FCS_NEED_HUMAN = true refresh("อ่านภาพไม่ได้ ตอบเองครับ") return end
 c.pred, c.m, c.f, c.alts = pred, m, f, alts
 c.conf = opts.forcePred and false or confident(m, f)
 c.solveT = os.clock() - t0
@@ -2169,6 +2175,26 @@ pcall(function() writefile("Saimai_Move_" .. Net.id .. ".txt", tostring(os.time(
 Boot.leave(why or "กดเปลี่ยนห้อง", nil, true)
 end
 
+-- ===== กันหลุดตอนเซิร์ฟรีสตาร์ท (เที่ยง, 17:00, ตี 2 เวลาไทย) =====
+-- ออกจากห้องก่อนถึงเวลา RESTART_LEAD วิ แล้วรอจนพ้นเวลานั้นไปอีก RESTART_HOLD วิ ค่อยหาห้องใหม่
+local RESTART_TOD = { 12 * 3600, 17 * 3600, 2 * 3600 } -- เวลาไทย (วินาทีนับจากเที่ยงคืน): เที่ยงวัน, ห้าโมงเย็น, ตีสอง
+local RESTART_LEAD, RESTART_HOLD, BKK, DAY = 120, 90, 7 * 3600, 86400
+function Net.restartSlot(now) -- เวลารีรอบที่ใกล้ now ที่สุด (epoch UTC เหมือน os.time())
+local mid = (now + BKK) - (now + BKK) % DAY
+local best, gap
+for _, tod in ipairs(RESTART_TOD) do
+for _, day in ipairs({ mid - DAY, mid, mid + DAY }) do
+local at = day + tod - BKK
+if not gap or math.abs(at - now) < gap then best, gap = at, math.abs(at - now) end
+end
+end
+return best
+end
+function Net.inRestartHold(now) -- อยู่ในช่วงกันหลุดอยู่ไหม, คืนเวลารีของรอบนั้นด้วย (ไว้กันสั่งย้ายซ้ำ)
+local at = Net.restartSlot(now)
+return at and now >= at - RESTART_LEAD and now <= at + RESTART_HOLD, at
+end
+
 Net.avoid = {}
 for _, n in ipairs({
 "ORCA_ZERO0102", "tatargrounded", "PeeT_XR", "Billaboltz", "Lomnaow_2", "NONSUTKO",
@@ -2290,7 +2316,20 @@ end
 end
 Net.arm()
 
+task.spawn(function() -- ใกล้เซิร์ฟรีสตาร์ท: ถ้ายังอยู่ฟาร์มอยู่ ให้ออกไปรอที่ล็อบบี้ก่อน
+local handled
+while true do
+local hold, at = Net.inRestartHold(os.time())
+if hold and Net.where() == "farm" and handled ~= at then
+handled = at
+Net.moveRoom("กันหลุดก่อนเซิร์ฟรีสตาร์ท")
+end
+task.wait(5)
+end
+end)
+
 if Net.where() == "lobby" then
+while Net.inRestartHold(os.time()) do task.wait(2) end -- รอให้พ้นช่วงรีสตาร์ทก่อนเริ่มหาห้องใหม่
 local function lobby()
 local pg = lp:WaitForChild("PlayerGui")
 if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
@@ -3264,6 +3303,7 @@ task.spawn(function() pcall(function() lp:RequestStreamAroundAsync(pos, 5) end) 
 end
 
 function STATS.quiz() return lp:GetAttribute("SaimaiFishCheckOpen") == true or os.clock() < (genv.__FCS_ACTIVE_UNTIL or 0) end
+function STATS.needHuman() return STATS.quiz() and G.__FCS_NEED_HUMAN == true end
 do
 local function keypadOpen()
 local pg = lp:FindFirstChild("PlayerGui")
@@ -7565,8 +7605,10 @@ label, mood, head = "ค้าง กำลังเริ่มใหม่", "
 elseif Farm.on then
 if not healthy() then
 label, mood, head = Guard.deadText or "ตาย / รอเกิดใหม่", "bad", "รอเกิดใหม่"
-elseif STATS.quiz() then
+elseif STATS.needHuman() then
 label, mood, head = "เข้าเกมไปตอบเลขในภาพ เสร็จแล้วฟาร์มต่อเอง", "bad", "ต้องกดเลขเอง"
+elseif STATS.quiz() then
+label, mood, head = "กำลังตอบเลขในภาพอัตโนมัติ...", "run", "กำลังตอบเลข"
 elseif STATS.held() then
 label, mood, head = "เกมล็อกตัวอยู่ รอปล่อย", "warn", "เกมล็อกตัวไว้"
 elseif STATS.pausedAt and os.clock() - STATS.pausedAt > 2 then
