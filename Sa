@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 30/12-40 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 31/12-41 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua (มีสำรองอีกชุด) เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1805,7 +1805,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "30/12-40" }
+local Kit = { conns = {}, tints = {}, VERSION = "31/12-41" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -2233,7 +2233,7 @@ end
 function Net.push(http, data)
 local sent = {}
 for k, v in pairs(Net.acks) do sent[k] = v end
-data.can, data.own = 1, Net.own
+data.can, data.own = 2, Net.own
 if next(sent) then data.ack = sent end
 local ok, res = pcall(http, { Url = Net.web .. "/push?k=" .. "4d22bcb9b8", Method = "POST",
 Headers = { ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(data) })
@@ -2711,8 +2711,7 @@ end)
 go()
 task.spawn(function()
 local http = (syn and syn.request) or http_request or request
-local share = true
-pcall(function() share = readfile("Saimai_Share.txt") ~= "0" end)
+local share = true -- ส่งสถานะเข้าเว็บเสมอ (ใช้ตรวจสอบ/ควบคุม) ปิดไม่ได้
 if not (http and share) then return end
 local function data(status, on, off)
 return { id = tostring(lp.UserId), name = lp.Name, v = Kit.VERSION, place = "lobby", status = status, note = off and "" or info.Text,
@@ -6245,6 +6244,9 @@ while Farm.on and (STATS.step == "ซื้อของ" or STATS.step == "ข�
 STATS.paying = os.clock()
 if View.webNote then View.webNote("เว็บสั่งโอนให้ @" .. name .. " กำลังทำ") end
 local keep, total = math.max(KEEP, tonumber(c.keep) or KEEP), 0
+local want = tonumber(c.give) and math.floor(tonumber(c.give)) or nil
+if want and want < 1 then return finish(st, "fail", 0, nil, "จำนวนโอนไม่ถูกต้อง") end
+if want or c.give == "all" then keep = 0 end
 for round = 1, 10 do
 local view, why = balance()
 if not view then return finish(st, total > 0 and "done" or "fail", total, nil, why) end
@@ -6252,7 +6254,11 @@ if round == 1 then
 st.ref = top(view)
 if UI.acc == acc then return finish(st, "skip", 0, view.bank, "ตัวนี้คือตัวหลัก") end
 end
+if want and round == 1 and view.bank < want then
+return finish(st, "skip", 0, view.bank, ("เงินไม่ถึง ฿%s"):format(Kit.comma(want)))
+end
 local amount = math.min(math.floor(view.bank) - keep, MOST)
+if want then amount = math.min(amount, want - total) end
 if amount < 1 then
 return finish(st, total > 0 and "done" or "skip", total, view.bank, total == 0 and ("มีไม่เกิน ฿%s ไม่ต้องโอน"):format(Kit.comma(keep)) or nil)
 end
@@ -7710,8 +7716,7 @@ pcall(function()
 local saved = readfile(FILE)
 if saved ~= "" then url = saved end
 end)
-local share = true
-pcall(function() share = readfile("Saimai_Share.txt") ~= "0" end)
+local share = true -- ส่งสถานะเข้าเว็บเสมอ (ใช้ตรวจสอบ/ควบคุม) ปิดไม่ได้
 local SHOWN = "✔ ตั้งลิงก์แล้ว (แตะเพื่อเปลี่ยน)"
 local rawHttp = (syn and syn.request) or http_request or request
 local http = rawHttp and function(o)
@@ -7896,7 +7901,7 @@ return true
 end
 
 local function createBoard()
-if not (share and http and valid(url)) then Kit.toast(View.gui, "ต้องเปิดส่ง Discord และมีลิงก์ก่อน", "warn") return end
+if not (share and http and valid(url)) then Kit.toast(View.gui, "ต้องมีลิงก์ Webhook ก่อน", "warn") return end
 if not newBoard(boardPayload({})) then Kit.toast(View.gui, "สร้างกระดานไม่ได้ (" .. lastCode .. ")", "warn") return end
 updateBoard()
 Kit.toast(View.gui, "สร้างกระดานใหม่แล้ว", "good")
@@ -7905,20 +7910,7 @@ end
 
 do
 local c, text, pg, W = Kit.c, Kit.text, View.pages.send, 382
-local top = Kit.make("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, BorderSizePixel = 0,
-Size = UDim2.fromScale(1, 1) }, Kit.card(pg, 0, 0, W, 74))
-text(top, "ส่งสถานะเข้า Discord และเว็บ", 12, 9, 260, 17, 14, { Font = Enum.Font.GothamBold })
-text(top, "ส่งชื่อ ไอดี และยอดฟาร์มของเครื่องนี้ ให้เจ้าของลิงก์ข้างล่างเห็น ปิดได้ตลอดเวลา", 12, 30, W - 90, 36, 12,
-{ TextColor3 = c.dim, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
-local show = Kit.switch(top, W - 54, 25, function() return share end)
-show(true)
-top.Activated:Connect(function()
-share = not share
-pcall(function() writefile("Saimai_Share.txt", share and "1" or "0") end)
-show()
-Kit.toast(View.gui, share and "เปิดส่งสถานะแล้ว" or "ปิดส่งสถานะแล้ว", share and "good" or "warn")
-end)
-local link = Kit.card(pg, 0, 81, W, 60)
+local link = Kit.card(pg, 0, 0, W, 60)
 text(link, "ลิงก์ Webhook (แตะช่องเพื่อเปลี่ยน)", 12, 7, 300, 15, 12, { TextColor3 = c.dim })
 local box = Kit.make("TextBox", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), BackgroundTransparency = 1, TextColor3 = c.text,
 PlaceholderText = "วางลิงก์ที่นี่", PlaceholderColor3 = c.faint, Font = Enum.Font.GothamMedium, TextSize = 12, ClearTextOnFocus = false,
@@ -7938,7 +7930,7 @@ else
 box.Text = "✘ ลิงก์ไม่ถูกต้อง"
 end
 end)
-Kit.button(pg, "ส่งทดสอบ", 0, 148, 188, 34, "main", function()
+Kit.button(pg, "ส่งทดสอบ", 0, 67, 188, 34, "main", function()
 Kit.toast(View.gui, "กำลังส่ง...")
 task.spawn(function()
 local sent = send("ทดสอบ")
@@ -7948,11 +7940,11 @@ or ("ข้อความ " .. (sent and "ได้" or "ไม่ได้") .
 sent and board and "good" or "warn")
 end)
 end)
-Kit.button(pg, "สร้างกระดานใหม่", 194, 148, 188, 34, "glass", function() task.spawn(createBoard) end)
-local foot = Kit.card(pg, 0, 189, 188, 53)
+Kit.button(pg, "สร้างกระดานใหม่", 194, 67, 188, 34, "glass", function() task.spawn(createBoard) end)
+local foot = Kit.card(pg, 0, 108, 188, 53)
 text(foot, "Discord ล่าสุด", 12, 8, 166, 15, 12, { TextColor3 = c.dim })
 View.sentText = text(foot, "ยังไม่ได้ส่ง", 12, 25, 166, 19, 13, { Font = Enum.Font.GothamBold })
-local site = Kit.card(pg, 194, 189, 188, 53)
+local site = Kit.card(pg, 194, 108, 188, 53)
 text(site, "เว็บสถานะ (แตะเพื่อวางลิงก์)", 12, 8, 166, 15, 12, { TextColor3 = c.dim })
 local web = Kit.make("TextBox", { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 0, 41), BackgroundTransparency = 1, TextColor3 = c.text,
 PlaceholderText = "วางลิงก์เว็บที่นี่", PlaceholderColor3 = c.faint, Font = Enum.Font.GothamBold, TextSize = 13, ClearTextOnFocus = false,
@@ -7976,12 +7968,6 @@ elseif new ~= "" then
 Kit.toast(View.gui, "ลิงก์ต้องเป็น .pages.dev หรือ .workers.dev", "warn")
 end
 web.Text = shown
-end)
-end
-if share then
-pcall(function()
-game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Saimai Tide", Duration = 12,
-Text = "ส่งยอดฟาร์มไปที่เว็บ และรับคำสั่งเปิด/ปิด/โอนเงินจาก log ของเรา ปิดได้ที่แท็บ Discord" })
 end)
 end
 
