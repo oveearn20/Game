@@ -17,7 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 02/01-42 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 02/01-44 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 local SRC = [==[
 
 
@@ -1830,7 +1830,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "02/01-42" }
+local Kit = { conns = {}, tints = {}, VERSION = "02/01-44" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -2347,6 +2347,7 @@ task.wait(2)
 end
 Kit.boot()
 local function lobby()
+pcall(function() setfpscap(30) end)
 local pg = lp:WaitForChild("PlayerGui")
 if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
 if genv.SaimaiStop then task.spawn(pcall, genv.SaimaiStop) end
@@ -3086,9 +3087,9 @@ if env.AutoFishStop then pcall(env.AutoFishStop) end
 
 local CFG_FILE = "Saimai_Config.json"
 
-local CFG = { eco = true, lowGfx = true, no3d = false, carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
+local CFG = { eco = true, deep = true, lowGfx = true, no3d = false, carSpeed = 180, walkSpeed = 28, eatAt = 50, spot = 1, near = 2, flip = false,
 full = 100, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2, tab = "home", wx = 0, wy = 6, px = 12, py = -40, mini = false, auto = false, ver = 2, tune = 39 }
-View.defaults = { eco = true, lowGfx = true, no3d = false, carSpeed = 180, eatAt = 50, near = 2, flip = false, full = 100, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2 }
+View.defaults = { eco = true, deep = true, lowGfx = true, no3d = false, carSpeed = 180, eatAt = 50, near = 2, flip = false, full = 100, smart = true, treasure = false, afk = true, quick = false, theme = 1, size = 2 }
 pcall(function()
 local saved = HttpService:JSONDecode(readfile(CFG_FILE))
 
@@ -3583,6 +3584,7 @@ measure()
 local spec = data.spec
 if not (spec and spec.id == "timing" and spec.startsAt) then setStatus("เจอมินิเกมแบบใหม่ กดเอง") return end
 setStatus("ปลากินเบ็ด! กด...")
+if STATS.setFps then STATS.setFps(true) end -- มินิเกมต้องกดให้ตรงจังหวะ เร่งเฟรมเฉพาะช่วงนี้
 
 task.spawn(function()
 local half = spec.periods[1] / 2
@@ -3622,6 +3624,7 @@ end
 end)
 elseif kind == "fishGameEnd" then
 Fish.last = os.clock()
+if STATS.setFps then STATS.setFps(false) end
 if Fish.tapped then judge(data.success == true) end
 if data.success then
 landed = os.clock()
@@ -7129,10 +7132,23 @@ local function render(on) pcall(function() RunService:Set3dRenderingEnabled(on) 
 local EFFECT = { ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true, Sparkles = true,
 PointLight = true, SpotLight = true, SurfaceLight = true, BloomEffect = true, BlurEffect = true,
 SunRaysEffect = true, DepthOfFieldEffect = true, Clouds = true }
-local function strip(o) o.Enabled = false end
+-- รูปลวดลายบนของในแมพ: เอาแค่รูปออกเพื่อคืนแรม ตัววัตถุ การชน และวัสดุ (ใช้เช็กน้ำ/ถนน) อยู่ครบ
+local IMAGE = { Decal = "Texture", Texture = "Texture", MeshPart = "TextureID", SpecialMesh = "TextureId" }
+local function strip(o)
+local key = IMAGE[o.ClassName]
+if not key then o.Enabled = false return end
+if not CFG.deep or o[key] == "" or lp.Character and o:IsDescendantOf(lp.Character) then return end
+o[key] = ""
+end
 local queue, head, started = {}, 1, false
-local function start()
-if started then return end
+local push
+local function scan()
+for _, root in ipairs({ workspace, Lighting }) do
+pcall(function() for _, o in ipairs(root:GetDescendants()) do push(o) end end)
+end
+end
+local function start(again)
+if started then if again then scan() end return end
 started = true
 pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
 pcall(function() setfpscap(30) end)
@@ -7141,13 +7157,11 @@ pcall(function()
 local t = workspace.Terrain
 t.WaterWaveSize, t.WaterWaveSpeed, t.WaterReflectance = 0, 0, 0
 end)
-local function push(o) if EFFECT[o.ClassName] then queue[#queue + 1] = o end end
+push = function(o) if EFFECT[o.ClassName] or CFG.deep and IMAGE[o.ClassName] then queue[#queue + 1] = o end end
 for _, root in ipairs({ workspace, Lighting }) do
-pcall(function()
-Kit.on(root.DescendantAdded, push)
-for _, o in ipairs(root:GetDescendants()) do push(o) end
-end)
+pcall(function() Kit.on(root.DescendantAdded, push) end)
 end
+scan()
 Kit.on(RunService.Heartbeat, function()
 local stop = math.min(#queue, head + 149)
 while head <= stop do
@@ -7160,29 +7174,50 @@ if head > #queue and head > 1 then queue, head = {}, 1 end
 end)
 end
 
-local applied
+local applied, shown, capped
+function STATS.setFps(tap) -- เฟรมต่ำสุดที่ยังทำงานครบ: รอปลา 10, มินิเกม/ขับรถ/ซื้อขาย 30
+if tap ~= nil then STATS.tapAt = tap and os.clock() or nil end
+if not applied then return end
+local tapping = STATS.tapAt and os.clock() - STATS.tapAt < 8
+local want = applied == "rest" and not tapping and (CFG.deep and 10 or 15) or (CFG.lowGfx or CFG.eco or CFG.deep) and 30 or 60
+if want == capped then return end
+capped = want
+pcall(function() setfpscap(want) end)
+end
 function STATS.power()
-if not CFG.eco and not applied then return end
-STATS.resting = CFG.eco and not STATS.quiz() and Farm.on and STATS.weAnchored == true and healthy() and os.clock() > (STATS.peek or 0)
+if not (CFG.eco or CFG.deep) and not applied then return end
+local peek = os.clock() < (STATS.peek or 0)
+STATS.resting = CFG.eco and not STATS.quiz() and Farm.on and STATS.weAnchored == true and healthy() and not peek
+local dark = STATS.resting or CFG.no3d or CFG.deep and Farm.on and Drive.busy == true and not STATS.quiz() and not peek
 
 local state = not STATS.resting and "work" or os.clock() - (STATS.touched or -99) < 8 and "awake" or "rest"
-if applied == state then return end
-applied = state
-render(not (STATS.resting or CFG.no3d))
-pcall(function() setfpscap(state == "rest" and 15 or (CFG.lowGfx or CFG.eco) and 30 or 60) end)
+if applied ~= state or shown ~= dark then
+applied, shown = state, dark
+render(not dark)
 View.resting(STATS.resting or CFG.no3d)
+end
+STATS.setFps()
+end
+local function redo()
+applied, capped = "", nil
+STATS.power()
+if not (CFG.eco or CFG.deep) then applied = nil end
 end
 Kit.on(UIS.InputBegan, function(i)
 if i.UserInputType ~= Enum.UserInputType.Touch and i.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 STATS.touched = os.clock()
 if STATS.resting and applied == "rest" then pcall(STATS.power) end
 end)
-View.flipRow("ปิดภาพตอนยืนตกปลา", "ประหยัด CPU มากสุด เหลือ 15 FPS", function() return CFG.eco end, function(on)
+View.flipRow("ปิดภาพตอนยืนตกปลา", "ประหยัด CPU มากสุดตอนรอปลา", function() return CFG.eco end, function(on)
 CFG.eco = on
 saveCfg()
-applied = ""
-STATS.power()
-if not on then applied = nil end
+redo()
+end)
+View.flipRow("ประหยัดสุดตลอดเวลา", "รอปลา 10 FPS ปิดภาพตอนขับ ลดรูปในแมพ", function() return CFG.deep end, function(on)
+CFG.deep = on
+saveCfg()
+if on then start(true) end
+redo()
 end)
 View.flipRow("จอสรุปตอนตกปลา", "ย่อหน้าต่างแล้วโชว์ยอดใหญ่ ๆ แทนจอขาว", function() return CFG.afk end, function(on)
 CFG.afk = on
@@ -7197,10 +7232,9 @@ end)
 View.flipRow("ปิดภาพ 3D ตลอดเวลา", "เห็นแต่เมนู กินเครื่องน้อยสุด", function() return CFG.no3d end, function(on)
 CFG.no3d = on
 saveCfg()
-render(not (CFG.no3d or STATS.resting))
-View.resting(STATS.resting or CFG.no3d)
+redo()
 end)
-if CFG.lowGfx then start() end
+if CFG.lowGfx or CFG.deep then start() end
 if CFG.no3d then render(false) View.resting(true) end
 end)()
 
