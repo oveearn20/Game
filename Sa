@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 02/01-43 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 02/01-44 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua (มีสำรองอีกชุด) เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -1811,7 +1811,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "02/01-43" }
+local Kit = { conns = {}, tints = {}, VERSION = "02/01-44" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -3561,7 +3561,7 @@ measure()
 local spec = data.spec
 if not (spec and spec.id == "timing" and spec.startsAt) then setStatus("เจอมินิเกมแบบใหม่ กดเอง") return end
 setStatus("ปลากินเบ็ด! กด...")
-if STATS.cap then STATS.cap(true) end -- มินิเกมต้องกดให้ตรงจังหวะ เร่งเฟรมเฉพาะช่วงนี้
+if STATS.setFps then STATS.setFps(true) end -- มินิเกมต้องกดให้ตรงจังหวะ เร่งเฟรมเฉพาะช่วงนี้
 
 task.spawn(function()
 local half = spec.periods[1] / 2
@@ -3601,7 +3601,7 @@ end
 end)
 elseif kind == "fishGameEnd" then
 Fish.last = os.clock()
-if STATS.cap then STATS.cap(false) end
+if STATS.setFps then STATS.setFps(false) end
 if Fish.tapped then judge(data.success == true) end
 if data.success then
 landed = os.clock()
@@ -7166,7 +7166,7 @@ end)
 end
 
 local applied, shown, capped
-function STATS.cap(tap) -- เฟรมต่ำสุดที่ยังทำงานครบ: รอปลา 10, มินิเกม/ขับรถ/ซื้อขาย 30
+function STATS.setFps(tap) -- เฟรมต่ำสุดที่ยังทำงานครบ: รอปลา 10, มินิเกม/ขับรถ/ซื้อขาย 30
 if tap ~= nil then STATS.tapAt = tap and os.clock() or nil end
 if not applied then return end
 local tapping = STATS.tapAt and os.clock() - STATS.tapAt < 8
@@ -7187,7 +7187,7 @@ applied, shown = state, dark
 render(not dark)
 View.resting(STATS.resting or CFG.no3d)
 end
-STATS.cap()
+STATS.setFps()
 end
 local function redo()
 applied, capped = "", nil
