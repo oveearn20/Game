@@ -17,7 +17,7 @@ local GAME_LIST = {
         ids  = { "92008398898600", "94073499984480" }, -- แมพฟาร์ม, ล็อบบี้
         run  = function()
 ------------------ สคริปต์เริ่ม ------------------
--- Saimai Tide รุ่น 02/01-44 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 02/01-46 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 local SRC = [==[
 
 
@@ -32,7 +32,7 @@ do
 local GUARD = [=[local SELF, HOW = ...
 HOW = HOW or "queue"
 local g = (getgenv and getgenv()) or _G
-local LOBBY, FARM, V = 94073499984480, 92008398898600, 38
+local LOBBY, FARM, V = 94073499984480, 92008398898600, 39
 local LOADER = "https://raw.githubusercontent.com/oveearn20/Game/main/GameLoader.lua"
 local clock = os.clock
 local old = g.SaimaiGuard
@@ -260,7 +260,23 @@ game:GetService("TeleportService").TeleportInitFailed:Connect(function(who, resu
 if who == nil or who == me() then S.refused = tostring(result) .. " " .. tostring(msg) end
 end)
 end)
+local function alive() -- ถามเซิร์ฟเกมตรง ๆ: true = ตอบ (ยังไม่หลุดแน่นอน), false = ไม่ตอบ, nil = ยังถามไม่ได้
+if not S.probe then return nil end
+local ok, v = pcall(S.probe)
+if ok then return v end
+return nil
+end
+local function still() -- เข้าใจผิดว่าหลุด: ยังอยู่ในเกม ไม่ต้องเข้าใหม่
+if not S.guess or S.soft or S.tries == 0 and S.code and S.code >= 256 then return false end
+if alive() ~= true and not (S.code and S.code < 256 and linked() == true) then return false end
+S.leaving, S.guess = false, nil
+S.clear()
+S.note("เช็กแล้วยังอยู่ในเกม ไม่ได้หลุด เลิกเข้าใหม่")
+banner(nil)
+return true
+end
 local function round()
+if still() then return end
 local from, down = clock(), false
 while S.on and S.leaving and not S.online() do
 if not down then S.note("เน็ตหลุด รอเน็ต") end
@@ -306,17 +322,17 @@ tell(("%s เข้าใหม่เอง ครั้งที่ %d · อ�
 task.wait(1)
 end
 end
-function S.leave(text, code, soft)
+function S.leave(text, code, soft, guess)
 if not S.on then return end
 if S.leaving then
 if S.soft and not soft then
-S.soft, S.text, S.code = false, text, code
+S.soft, S.text, S.code, S.guess = false, text, code, guess
 S.note("หลุด: " .. text)
 if S.onLost then task.spawn(pcall, S.onLost, text, code) end
 end
 return
 end
-S.leaving, S.soft, S.text, S.code, S.tries = true, soft == true, text, code, 0
+S.leaving, S.soft, S.text, S.code, S.tries, S.guess = true, soft == true, text, code, 0, guess
 S.note((soft and "ย้ายห้อง: " or "หลุด: ") .. text .. (code and not text:find(tostring(code), 1, true) and " (" .. code .. ")" or ""))
 if not soft and S.onLost then task.spawn(pcall, S.onLost, text, code) end
 task.spawn(function()
@@ -357,8 +373,8 @@ end
 S.last = now
 if S.leaving then return end
 local text, code, shown = fault()
-if text then
-local key = text .. "|" .. tostring(code)
+local key = text and text .. "|" .. tostring(code)
+if text and not (key == S.okKey and now < S.okTill) then
 if key ~= seen then
 seen, since = key, now
 return
@@ -372,16 +388,29 @@ S.skipAt, S.skips = now, 0
 S.note("ย้ายแมพไม่ผ่าน (" .. code .. ") ตัวยังอยู่")
 end
 S.skips = S.skips + 1
-if link == nil and S.skips > 5 then return S.leave(text, code) end
+if link == nil and S.skips > 5 then return S.leave(text, code, false, true) end
 return S.clear()
 end
-if link ~= true or shown and code or now - since > 6 then return S.leave(text, code) end
+-- รหัสหลุดจริงของ Roblox เริ่มที่ 256 และมีกล่องขึ้น นอกนั้นต้องเช็กก่อนว่าหลุดจริง
+local weak = code ~= nil and code < 256
+if weak or link ~= true or shown and code or now - since > 6 then
+if weak and link == true or not (shown and code and not weak) and alive() == true then
+if S.okKey ~= key then S.note(("เกมแจ้ง%s แต่ยังต่อเซิร์ฟอยู่ ไม่ย้าย: %s"):format(code and "รหัส " .. code or "ข้อความ", text)) end
+S.okKey, S.okTill, seen = key, clock() + 60, nil
+if shown then S.clear() end
+return
+end
+return S.leave(text, code, false, true)
+end
 return
 end
 seen = nil
 if linked() == false then
 S.cut = S.cut or now
-if now - S.cut > (S.jump and now - S.jump < 120 and 100 or 20) then return S.leave("ขาดจากเซิร์ฟเงียบ ๆ ไม่มีกล่องขึ้น") end
+if now - S.cut > (S.jump and now - S.jump < 120 and 100 or 20) then
+if alive() == true then S.cut = clock() return end
+return S.leave("ขาดจากเซิร์ฟเงียบ ๆ ไม่มีกล่องขึ้น", nil, false, true)
+end
 return
 end
 S.cut = nil
@@ -1032,6 +1061,7 @@ cur = nil
 lastClose = os.clock()
 c.closed = true
 G.__FCS_ACTIVE_UNTIL = 0
+G.__FCS_NEED_HUMAN = false
 for _, cn in ipairs(c.conns) do pcall(function() cn:Disconnect() end) end
 if not success then summary(c, "ไม่จบ"); stats.skip = stats.skip + 1; refresh("รอบนี้ไม่จบ ข้าม") return end
 if c.autoPressed and not c.autoErr then
@@ -1830,7 +1860,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "02/01-44" }
+local Kit = { conns = {}, tints = {}, VERSION = "02/01-46" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -2330,7 +2360,9 @@ local handled
 while gen == genv.SaimaiGen do
 local now = os.time()
 local hold, at = Net.inRestartHold(now)
-if hold and now < at and handled ~= at and not Boot.leaving and Net.where() == "farm" then
+-- กำลังโอนเงินอยู่: รอให้จบก่อน แต่ไม่เกิน 40 วิก่อนเซิร์ฟรี
+local paying = Net.busy ~= nil and Net.busy() and now < at - 40
+if hold and now < at and handled ~= at and not paying and not Boot.leaving and Net.where() == "farm" then
 handled = at
 Net.moveRoom("กันหลุดก่อนเซิร์ฟรีสตาร์ท")
 end
@@ -6384,6 +6416,7 @@ if cmd.pay.step == "check" then run("check", "pay", cmd.pay, check) elseif cmd.p
 end
 end
 function STATS.moving() return STATS.paying ~= nil and os.clock() - STATS.paying < 90 end
+Net.busy = STATS.moving
 task.spawn(function()
 for _ = 1, 6 do
 task.wait(15)
@@ -8278,6 +8311,12 @@ end
 View.shutdown = shutdown
 View.log("กันหลุดตอนเซิร์ฟรี: จะย้ายออกเองรอบถัดไป " .. Net.nextMove(os.time()) .. " (เวลาไทย)", "good")
 env.SaimaiStop = shutdown
+Boot.probe = function() -- ตัวเฝ้าใช้ถามเซิร์ฟก่อนตัดสินว่าหลุด
+local req = remoteAt("RPSet2", "Request")
+if not req then return nil end
+local ok, res = ask(req, 6, "fishState")
+return ok and type(res) == "table"
+end
 Boot.up, Boot.pulse = os.clock(), os.clock()
 if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
 task.delay(15, function()
