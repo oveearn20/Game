@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 02/01-46 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 03/01-48 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua (มีสำรองอีกชุด) เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -13,7 +13,7 @@ do
 local GUARD = [=[local SELF, HOW = ...
 HOW = HOW or "queue"
 local g = (getgenv and getgenv()) or _G
-local LOBBY, FARM, V = 94073499984480, 92008398898600, 39
+local LOBBY, FARM, V = 94073499984480, 92008398898600, 40
 local LOADER = "https://raw.githubusercontent.com/oveearn20/Game/main/GameLoader.lua"
 local clock = os.clock
 local old = g.SaimaiGuard
@@ -272,6 +272,10 @@ task.wait(2)
 end
 while S.on and S.leaving and clock() - (S.sent or -99) < 25 do task.wait(0.5) end
 if not (S.on and S.leaving) then return end
+if S.tries == 0 and not S.soft then
+task.wait((tonumber(uid()) or 0) % 1009 * 37 % 100 * 0.15)
+if not (S.on and S.leaving) then return end
+end
 S.tries = S.tries + 1
 local stay = S.soft and linked() ~= false
 if stay and S.tries > 3 then
@@ -406,7 +410,7 @@ if at ~= S.stage then S.stage, S.born = at, now end
 if at == 4 then
 S.loaded, S.loads = true, 0
 if read("Saimai_NetOK.txt") ~= "1" then task.spawn(S.online) end
-elseif now - S.born > 150 + math.min(S.loads, 2) * 75 then
+elseif now - S.born > 240 + math.min(S.loads, 2) * 90 then
 S.loads = S.loads + 1
 return S.leave(("โหลดเกมค้างขั้นที่ %d นาน %d วิ"):format(at, now - S.born))
 end
@@ -1841,7 +1845,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "02/01-46" }
+local Kit = { conns = {}, tints = {}, VERSION = "03/01-48" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -2189,7 +2193,9 @@ end
 -- ===== กันหลุดตอนเซิร์ฟรีสตาร์ท (เที่ยง, 17:00, ตี 2 เวลาไทย) =====
 -- ออกจากห้องก่อนถึงเวลา RESTART_LEAD วิ แล้วรอจนพ้นเวลานั้นไปอีก RESTART_HOLD วิ ค่อยหาห้องใหม่
 local RESTART_TOD = { 12 * 3600, 17 * 3600, 2 * 3600 } -- เวลาไทย (วินาทีนับจากเที่ยงคืน): เที่ยงวัน, ห้าโมงเย็น, ตีสอง
-local RESTART_LEAD, RESTART_HOLD, BKK, DAY = 120, 90, 7 * 3600, 86400
+-- หลายจอในเครื่องเดียว: เหลื่อมเวลาตามไอดี ไม่ให้ทุกจอออกและโหลดเข้าพร้อมกันจนเครื่องค้าง
+local SPREAD = lp.UserId % 1009 * 37 % 100 / 100
+local RESTART_LEAD, RESTART_HOLD, BKK, DAY = 120 + math.floor(SPREAD * 150), 90 + math.floor(SPREAD * 210), 7 * 3600, 86400
 function Net.restartSlot(now) -- เวลารีรอบที่ใกล้ now ที่สุด (epoch UTC เหมือน os.time())
 local mid = (now + BKK) - (now + BKK) % DAY
 local best, gap
@@ -2335,6 +2341,14 @@ end
 end
 Net.arm()
 
+-- ช่วงโหลดเข้าเกมหนักสุด: คุมเฟรมและปิดภาพตั้งแต่เริ่ม (เมนูยังเห็นปกติ)
+;(function()
+local ok, raw = pcall(readfile, "Saimai_Config.json")
+if ok and type(raw) == "string" and raw:find('"deep"%s*:%s*false') then return end
+pcall(function() setfpscap(15) end)
+pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(false) end)
+end)()
+
 task.spawn(function() -- ใกล้เซิร์ฟรีสตาร์ท: ถ้ายังอยู่ฟาร์มอยู่ ให้ออกไปรอที่ล็อบบี้ก่อน
 local handled
 while gen == genv.SaimaiGen do
@@ -2359,7 +2373,6 @@ task.wait(2)
 end
 Kit.boot()
 local function lobby()
-pcall(function() setfpscap(30) end)
 local pg = lp:WaitForChild("PlayerGui")
 if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
 if genv.SaimaiStop then task.spawn(pcall, genv.SaimaiStop) end
@@ -2767,6 +2780,8 @@ gui:Destroy()
 end
 Kit.button(panel, "ปิด", 188, 96, 82, 28, "danger", function()
 Boot.quit("กดปิดในล็อบบี้")
+pcall(function() setfpscap(60) end)
+pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
 genv.JoinRoomStop()
 end)
 
@@ -6569,6 +6584,7 @@ end
 end)
 if not ok and alive() then
 fails += 1
+STATS.lightTill = os.clock() + 90 -- พลาด: เปิดภาพชั่วคราว เผื่อขั้นนั้นต้องใช้ภาพ
 UI.error = tostring(err)
 Fish.stop()
 noclip(false)
@@ -7158,7 +7174,48 @@ PointLight = true, SpotLight = true, SurfaceLight = true, BloomEffect = true, Bl
 SunRaysEffect = true, DepthOfFieldEffect = true, Clouds = true }
 -- รูปลวดลายบนของในแมพ: เอาแค่รูปออกเพื่อคืนแรม ตัววัตถุ การชน และวัสดุ (ใช้เช็กน้ำ/ถนน) อยู่ครบ
 local IMAGE = { Decal = "Texture", Texture = "Texture", MeshPart = "TextureID", SpecialMesh = "TextureId" }
+-- ของตกแต่งที่ไม่มีการชนและบอทไม่ได้ใช้: เสื้อผ้า/เครื่องประดับของผู้เล่นคนอื่น กับผิววัตถุละเอียด
+local WEAR = { Accessory = true, Shirt = true, Pants = true, ShirtGraphic = true }
+local function drop(o)
+if lp.Character and o:IsDescendantOf(lp.Character) then return end
+if WEAR[o.ClassName] then
+local body = o.Parent
+local who = body and lp.Parent:FindFirstChild(body.Name)
+if who and who ~= lp and who:IsA("Player") and body:FindFirstChildOfClass("Humanoid") then o:Destroy() end
+return
+end
+local a = o.Parent
+while a and a ~= workspace do -- รถของทุกคนปล่อยไว้ ระบบแต่งรถของเกมอาจใช้
+if a:GetAttribute("SaimaiVehicleOwnerId") or a:FindFirstChildOfClass("Humanoid") then return end
+a = a.Parent
+end
+o:Destroy()
+end
+local loops = {}
+local function hush() -- เสียงที่เล่นวนกับท่าทางของผู้เล่นอื่น: หยุดไว้ ไม่ได้ลบ
+if not CFG.deep then return end
+for i = #loops, 1, -1 do
+local o = loops[i]
+if not o.Parent then table.remove(loops, i)
+elseif o.Looped and o.Playing and not (lp.Character and o:IsDescendantOf(lp.Character)) then o.Playing = false end
+end
+for _, who in ipairs(lp.Parent:GetPlayers()) do
+local hum = who ~= lp and who.Character and who.Character:FindFirstChildOfClass("Humanoid")
+local anim = hum and hum:FindFirstChildOfClass("Animator")
+if anim then for _, t in ipairs(anim:GetPlayingAnimationTracks()) do t:Stop(0) end end
+end
+end
 local function strip(o)
+if o.ClassName == "Sound" then loops[#loops + 1] = o return end
+if o.ClassName == "Sky" then
+for _, k in ipairs({ "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp", "SunTextureId", "MoonTextureId" }) do o[k] = "" end
+o.CelestialBodiesShown = false
+return
+end
+if WEAR[o.ClassName] or o.ClassName == "SurfaceAppearance" then
+if CFG.deep then drop(o) end
+return
+end
 local key = IMAGE[o.ClassName]
 if not key then o.Enabled = false return end
 if not CFG.deep or o[key] == "" or lp.Character and o:IsDescendantOf(lp.Character) then return end
@@ -7175,13 +7232,15 @@ local function start(again)
 if started then if again then scan() end return end
 started = true
 pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
-pcall(function() setfpscap(30) end)
+pcall(function() setfpscap(CFG.deep and 15 or 30) end)
 pcall(function() Lighting.GlobalShadows = false; Lighting.FogEnd = 1e6 end)
 pcall(function()
 local t = workspace.Terrain
 t.WaterWaveSize, t.WaterWaveSpeed, t.WaterReflectance = 0, 0, 0
 end)
-push = function(o) if EFFECT[o.ClassName] or CFG.deep and IMAGE[o.ClassName] then queue[#queue + 1] = o end end
+push = function(o)
+local c = o.ClassName
+if EFFECT[c] or CFG.deep and (IMAGE[c] or WEAR[c] or c == "SurfaceAppearance" or c == "Sound" or c == "Sky") then queue[#queue + 1] = o end end
 for _, root in ipairs({ workspace, Lighting }) do
 pcall(function() Kit.on(root.DescendantAdded, push) end)
 end
@@ -7196,30 +7255,65 @@ pcall(strip, o)
 end
 if head > #queue and head > 1 then queue, head = {}, 1 end
 end)
+task.spawn(function()
+while View.gui.Parent do
+task.wait(10)
+pcall(hush)
+end
+end)
 end
 
 local applied, shown, capped
-function STATS.setFps(tap) -- เฟรมต่ำสุดที่ยังทำงานครบ: รอปลา 10, มินิเกม/ขับรถ/ซื้อขาย 30
+local born, movedAt, stoodAt = os.clock(), nil, nil
+-- แถบเล็กบอกว่ายังทำงานอยู่ ตอนปิดภาพแต่ไม่ได้ขึ้นจอสรุป (ไม่รับการกด ไม่บังปุ่มเกม)
+local tag = Kit.make("TextLabel", { Name = "Dark", Active = false, Visible = false, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 2),
+Size = UDim2.fromOffset(300, 18), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0,
+TextColor3 = Color3.new(1, 1, 1), TextSize = 11, Font = Enum.Font.GothamBold, Text = "" }, View.gui)
+local function walking() -- เดินอยู่จริง ไม่ใช่ยืนกดร้าน: หยุดเดิน = เปิดภาพทันที, เดินต่อเนื่อง 1.5 วิ = ปิดภาพ
+local hum = humanoid()
+local now = os.clock()
+if hum and hum.MoveDirection.Magnitude > 0.1 then
+movedAt, stoodAt = movedAt or now, nil
+else
+stoodAt = stoodAt or now
+if now - stoodAt > 0.4 then movedAt = nil end
+end
+return movedAt ~= nil and now - movedAt > 1.5
+end
+function STATS.setFps(tap) -- เฟรมต่ำสุดที่ยังทำงานครบ: รอปลา/ไม่ได้ฟาร์ม 5, มินิเกม 15, เดิน/ซื้อขาย 20, ขับรถ/ตอบเลข 30
 if tap ~= nil then STATS.tapAt = tap and os.clock() or nil end
 if not applied then return end
 local tapping = STATS.tapAt and os.clock() - STATS.tapAt < 8
-local want = applied == "rest" and not tapping and (CFG.deep and 10 or 15) or (CFG.lowGfx or CFG.eco or CFG.deep) and 30 or 60
+local want = (CFG.lowGfx or CFG.eco or CFG.deep) and 30 or 60
+if STATS.idle then want = 5
+elseif applied == "rest" then want = CFG.deep and not tapping and 5 or 15
+elseif CFG.deep and Farm.on and Drive.busy ~= true and not STATS.quiz() then want = 20 end
 if want == capped then return end
 capped = want
 pcall(function() setfpscap(want) end)
 end
 function STATS.power()
 if not (CFG.eco or CFG.deep) and not applied then return end
-local peek = os.clock() < (STATS.peek or 0)
-STATS.resting = CFG.eco and not STATS.quiz() and Farm.on and STATS.weAnchored == true and healthy() and not peek
-local dark = STATS.resting or CFG.no3d or CFG.deep and Farm.on and Drive.busy == true and not STATS.quiz() and not peek
+local now, quiz = os.clock(), STATS.quiz()
+local peek = now < (STATS.peek or 0)
+STATS.resting = CFG.eco and not quiz and Farm.on and STATS.weAnchored == true and healthy() and not peek
+local moving = walking()
+-- เปิดเกมทิ้งไว้เฉย ๆ ไม่ได้ฟาร์มและไม่มีคนแตะจอ 1 นาที
+STATS.idle = CFG.deep and not Farm.on and not CFG.auto and not quiz and now - math.max(STATS.touched or 0, born) > 60
+local save = CFG.deep and not quiz and not peek and (STATS.idle
+or Farm.on and now > (STATS.lightTill or 0) and (Drive.busy == true or moving)
+or not Farm.on and CFG.auto and now - born < 60)
+local dark = STATS.resting or CFG.no3d or save == true
 
-local state = not STATS.resting and "work" or os.clock() - (STATS.touched or -99) < 8 and "awake" or "rest"
+local state = not STATS.resting and "work" or now - (STATS.touched or -99) < 8 and "awake" or "rest"
 if applied ~= state or shown ~= dark then
 applied, shown = state, dark
 render(not dark)
 View.resting(STATS.resting or CFG.no3d)
 end
+local show = dark and not (STATS.resting or CFG.no3d)
+if tag.Visible ~= show then tag.Visible = show end
+if show then tag.Text = (STATS.idle and "ปิดภาพพักเครื่อง แตะจอเพื่อเปิด  ·  " or "ปิดภาพประหยัดเครื่อง ยังทำงานอยู่  ·  ") .. os.date("%H:%M:%S") end
 STATS.setFps()
 end
 local function redo()
@@ -7230,14 +7324,14 @@ end
 Kit.on(UIS.InputBegan, function(i)
 if i.UserInputType ~= Enum.UserInputType.Touch and i.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 STATS.touched = os.clock()
-if STATS.resting and applied == "rest" then pcall(STATS.power) end
+if STATS.resting and applied == "rest" or STATS.idle then pcall(STATS.power) end
 end)
 View.flipRow("ปิดภาพตอนยืนตกปลา", "ประหยัด CPU มากสุดตอนรอปลา", function() return CFG.eco end, function(on)
 CFG.eco = on
 saveCfg()
 redo()
 end)
-View.flipRow("ประหยัดสุดตลอดเวลา", "รอปลา 10 FPS ปิดภาพตอนขับ ลดรูปในแมพ", function() return CFG.deep end, function(on)
+View.flipRow("ประหยัดสุดตลอดเวลา", "รอปลา 5 FPS ปิดภาพตอนเดินกับขับ ลดรูปกับเสียง", function() return CFG.deep end, function(on)
 CFG.deep = on
 saveCfg()
 if on then start(true) end
