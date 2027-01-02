@@ -1,4 +1,4 @@
--- Saimai Tide รุ่น 31/12-41 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
+-- Saimai Tide รุ่น 02/01-42 ฟาร์มตกปลา 24 ชม. รันไฟล์นี้ไฟล์เดียว
 -- เก็บตัวเองไว้เป็น Saimai_Main.lua (มีสำรองอีกชุด) เพื่อโหลดกลับมาฟาร์มต่อหลังหลุดเซิร์ฟ
 local SRC = [==[
 
@@ -13,7 +13,7 @@ do
 local GUARD = [=[local SELF, HOW = ...
 HOW = HOW or "queue"
 local g = (getgenv and getgenv()) or _G
-local LOBBY, FARM, V = 94073499984480, 92008398898600, 37
+local LOBBY, FARM, V = 94073499984480, 92008398898600, 38
 local LOADER = "https://raw.githubusercontent.com/oveearn20/Game/main/GameLoader.lua"
 local clock = os.clock
 local old = g.SaimaiGuard
@@ -228,7 +228,7 @@ if not stay then S.clear() end
 game:GetService("TeleportService"):Teleport(LOBBY, me())
 end
 local a, b = { open, "เปิดเกมใหม่" }, { warp, "วาปเข้าล็อบบี้" }
-if game.PlaceId == LOBBY and n % 2 == 1 or game.PlaceId ~= LOBBY and n % 4 == 0 and not stay then a, b = b, a end
+if game.PlaceId == LOBBY and n % 2 == 1 or game.PlaceId ~= LOBBY and (stay and n % 2 == 0 or not stay and n % 4 == 0) then a, b = b, a end
 for _, way in ipairs({ a, b }) do
 local ok, err = pcall(way[1])
 if ok then return way[2] end
@@ -1811,7 +1811,7 @@ task.wait(math.min(60, 3 * tries))
 end
 end)
 
-local Kit = { conns = {}, tints = {}, VERSION = "31/12-41" }
+local Kit = { conns = {}, tints = {}, VERSION = "02/01-42" }
 do
 local TweenService = game:GetService("TweenService")
 local rgb = Color3.fromRGB
@@ -2171,6 +2171,15 @@ end
 end
 return best
 end
+function Net.nextMove(now) -- เวลาไทยที่จะย้ายออกรอบถัดไป
+local day, best = (now + BKK) % DAY, nil
+for _, tod in ipairs(RESTART_TOD) do
+local left = (tod - RESTART_LEAD - day) % DAY
+if not best or left < best then best = left end
+end
+local at = (day + best) % DAY
+return ("%02d:%02d"):format(at // 3600, at % 3600 // 60)
+end
 function Net.inRestartHold(now) -- อยู่ในช่วงกันหลุดอยู่ไหม, คืนเวลารีของรอบนั้นด้วย (ไว้กันสั่งย้ายซ้ำ)
 local at = Net.restartSlot(now)
 return at and now >= at - RESTART_LEAD and now <= at + RESTART_HOLD, at
@@ -2298,18 +2307,25 @@ Net.arm()
 
 task.spawn(function() -- ใกล้เซิร์ฟรีสตาร์ท: ถ้ายังอยู่ฟาร์มอยู่ ให้ออกไปรอที่ล็อบบี้ก่อน
 local handled
-while true do
-local hold, at = Net.inRestartHold(os.time())
-if hold and Net.where() == "farm" and handled ~= at then
+while gen == genv.SaimaiGen do
+local now = os.time()
+local hold, at = Net.inRestartHold(now)
+if hold and now < at and handled ~= at and not Boot.leaving and Net.where() == "farm" then
 handled = at
 Net.moveRoom("กันหลุดก่อนเซิร์ฟรีสตาร์ท")
 end
-task.wait(5)
+task.wait(2)
 end
 end)
 
 if Net.where() == "lobby" then
-while Net.inRestartHold(os.time()) do task.wait(2) end -- รอให้พ้นช่วงรีสตาร์ทก่อนเริ่มหาห้องใหม่
+while Net.inRestartHold(os.time()) do -- รอให้พ้นช่วงรีสตาร์ทก่อนเริ่มหาห้องใหม่
+if gen ~= genv.SaimaiGen then return end
+Boot.up, Boot.pulse = os.clock(), os.clock() -- บอกตัวเฝ้าว่ายังทำงานอยู่ จะได้ไม่เปิดสคริปต์ซ้อน
+Kit.boot("รอเซิร์ฟรีสตาร์ทเสร็จก่อนเข้าห้อง")
+task.wait(2)
+end
+Kit.boot()
 local function lobby()
 local pg = lp:WaitForChild("PlayerGui")
 if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
@@ -3280,7 +3296,7 @@ task.spawn(function() pcall(function() lp:RequestStreamAroundAsync(pos, 5) end) 
 end
 
 function STATS.quiz() return lp:GetAttribute("SaimaiFishCheckOpen") == true or os.clock() < (genv.__FCS_ACTIVE_UNTIL or 0) end
-function STATS.needHuman() return STATS.quiz() and G.__FCS_NEED_HUMAN == true end
+function STATS.needHuman() return STATS.quiz() and genv.__FCS_NEED_HUMAN == true end
 do
 local function keypadOpen()
 local pg = lp:FindFirstChild("PlayerGui")
@@ -8217,6 +8233,7 @@ View.gui:Destroy()
 View.rest:Destroy()
 end
 View.shutdown = shutdown
+View.log("กันหลุดตอนเซิร์ฟรี: จะย้ายออกเองรอบถัดไป " .. Net.nextMove(os.time()) .. " (เวลาไทย)", "good")
 env.SaimaiStop = shutdown
 Boot.up, Boot.pulse = os.clock(), os.clock()
 if Boot.how ~= "main" then pcall(function() writefile("Saimai_AutoOK.txt", "1") end) end
